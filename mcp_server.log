@@ -1,0 +1,73 @@
+jq: parse error: Unfinished JSON term at EOF at line 2, column 0
+jq: parse error: Unfinished JSON term at EOF at line 2, column 0
+jq: error (at <stdin>:1): Cannot index string with string "id"
+jq: parse error: Expected string key before ':' at line 1, column 12
+jq: error (at <stdin>:1): Cannot index string with string "method"
+jq: parse error: Expected string key before ':' at line 1, column 12
+jq: error (at <stdin>:1): Cannot index string with string "id"
+jq: parse error: Expected string key before ':' at line 1, column 7
+jq: error (at <stdin>:1): Cannot index string with string "method"
+jq: parse error: Expected string key before ':' at line 1, column 7
+jq: error (at <stdin>:1): Cannot index string with string "id"
+jq: parse error: Expected string key before ':' at line 1, column 11
+jq: error (at <stdin>:1): Cannot index string with string "method"
+jq: parse error: Expected string key before ':' at line 1, column 11
+jq: error (at <stdin>:1): Cannot index string with string "id"
+jq: parse error: Expected string key before ':' at line 1, column 11
+jq: error (at <stdin>:1): Cannot index string with string "method"
+jq: parse error: Expected string key before ':' at line 1, column 11
+jq: error (at <stdin>:1): Cannot index string with string "id"
+jq: parse error: Expected string key before ':' at line 1, column 11
+jq: error (at <stdin>:1): Cannot index string with string "method"
+jq: parse error: Expected string key before ':' at line 1, column 11
+jq: error (at <stdin>:1): Cannot index string with string "id"
+jq: parse error: Expected string key before ':' at line 1, column 16
+jq: error (at <stdin>:1): Cannot index string with string "method"
+jq: parse error: Expected string key before ':' at line 1, column 16
+jq: error (at <stdin>:1): Cannot index string with string "id"
+jq: parse error: Expected string key before ':' at line 1, column 16
+jq: error (at <stdin>:1): Cannot index string with string "method"
+jq: parse error: Expected string key before ':' at line 1, column 16
+jq: parse error: Unmatched '}' at line 1, column 5
+jq: parse error: Unmatched '}' at line 1, column 5
+jq: parse error: Unmatched '}' at line 1, column 3
+jq: parse error: Unmatched '}' at line 1, column 3
+jq: parse error: Unmatched '}' at line 1, column 1
+jq: parse error: Unmatched '}' at line 1, column 1
+jq: parse error: Unfinished JSON term at EOF at line 2, column 0
+jq: parse error: Unfinished JSON term at EOF at line 2, column 0
+jq: error (at <stdin>:1): Cannot index string with string "id"
+jq: parse error: Expected string key before ':' at line 1, column 12
+jq: error (at <stdin>:1): Cannot index string with string "method"
+jq: parse error: Expected string key before ':' at line 1, column 12
+jq: error (at <stdin>:1): Cannot index string with string "id"
+jq: parse error: Expected string key before ':' at line 1, column 7
+jq: error (at <stdin>:1): Cannot index string with string "method"
+jq: parse error: Expected string key before ':' at line 1, column 7
+jq: error (at <stdin>:1): Cannot index string with string "id"
+jq: parse error: Expected string key before ':' at line 1, column 11
+jq: error (at <stdin>:1): Cannot index string with string "method"
+jq: parse error: Expected string key before ':' at line 1, column 11
+jq: error (at <stdin>:1): Cannot index string with string "id"
+jq: parse error: Expected string key before ':' at line 1, column 11
+jq: error (at <stdin>:1): Cannot index string with string "method"
+jq: parse error: Expected string key before ':' at line 1, column 11
+jq: error (at <stdin>:1): Cannot index string with string "id"
+jq: parse error: Expected string key before ':' at line 1, column 11
+jq: error (at <stdin>:1): Cannot index string with string "method"
+jq: parse error: Expected string key before ':' at line 1, column 11
+jq: error (at <stdin>:1): Cannot index string with string "id"
+jq: parse error: Expected string key before ':' at line 1, column 16
+jq: error (at <stdin>:1): Cannot index string with string "method"
+jq: parse error: Expected string key before ':' at line 1, column 16
+jq: error (at <stdin>:1): Cannot index string with string "id"
+jq: parse error: Expected string key before ':' at line 1, column 16
+jq: error (at <stdin>:1): Cannot index string with string "method"
+jq: parse error: Expected string key before ':' at line 1, column 16
+jq: parse error: Unmatched '}' at line 1, column 5
+jq: parse error: Unmatched '}' at line 1, column 5
+jq: parse error: Unmatched '}' at line 1, column 3
+jq: parse error: Unmatched '}' at line 1, column 3
+jq: parse error: Unmatched '}' at line 1, column 1
+jq: parse error: Unmatched '}' at line 1, column 1
+Allow? (y/N): Allow? (y/N): Allow? (y/N): Allow? (y/N): Allow? (y/N): Allow? (y/N): Allow? (y/N): Allow? (y/N): Allow? (y/N): Allow? (y/N): Allow? (y/N): Allow? (y/N): Allow? (y/N): Allow? (y/N): Allow? (y/N): Allow? (y/N): Allow? (y/N): Allow? (y/N): Allow? (y/N): Allow? (y/N): Allow? (y/N): Allow? (y/N): Allow? (y/N): Allow? (y/N): Allow? (y/N): 
