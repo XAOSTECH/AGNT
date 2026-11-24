@@ -24,7 +24,17 @@ while IFS= read -r line; do
     "tools/call")
       tool_name=$(echo "$line" | jq -r '.params.name')
       
-      if [ "$tool_name" == "file_write" ]; then
+      if [ "$tool_name" == "file_read" ]; then
+        path=$(echo "$line" | jq -r '.params.arguments.path')
+        if [ -f "$path" ]; then
+          file_content=$(cat "$path")
+          escaped_content=$(jq -n --arg txt "$file_content" '$txt')
+          echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"content\":[{\"type\":\"text\",\"text\":$escaped_content}]}}"
+        else
+          echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Error: File not found.\"}]}}"
+        fi
+
+      elif [ "$tool_name" == "file_write" ]; then
         path=$(echo "$line" | jq -r '.params.arguments.path')
         content=$(echo "$line" | jq -r '.params.arguments.content')
         
