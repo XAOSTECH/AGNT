@@ -5,8 +5,7 @@ BIN_DIR="$AGNT_DIR/llama.cpp/build/bin"
 export LD_LIBRARY_PATH="$BIN_DIR:${LD_LIBRARY_PATH:-}"
 
 exec "$BIN_DIR/llama-server" \
-  --model $AGNT_DIR/models/Qwen2.5-Coder-7B-Instruct-Q5_K_M.gguf \
-  --n-gpu-layers 99 \
+  --model $AGNT_DIR/models/Ministral-8B-Instruct-2410-Q5_K_M.gguf \
   --ctx-size 32768 \
   --parallel 1 \
   --batch-size 1024 \
