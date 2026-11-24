@@ -1,0 +1,11 @@
+{
+  "name": "Isolated Project + Local Agent",
+  "image": "localhost/dev-agent:latest",
+  "runArgs": [
+    "--userns=keep-id",
+    "--security-opt=label=disable"
+  ],
+  "containerEnv": {
+    "LLAMA_API_URL": "http://containers.internal/v1/chat/completions"
+  }
+}

@@ -1,0 +1,14 @@
+FROM ubuntu:latest
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    jq \
+    curl \
+    ca-certificates \
+    git \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY agent.sh /usr/local/bin/agent
+COPY mcp_server.sh /usr/local/bin/mcp_server.sh
+
+RUN sed -i 's|exec 2>> mcp_server.log|exec 2>> /tmp/mcp_server.log|' /usr/local/bin/mcp_server.sh \
+    && chmod 755 /usr/local/bin/agent /usr/local/bin/mcp_server.sh
