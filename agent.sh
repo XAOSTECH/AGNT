@@ -3,7 +3,7 @@
 # 1. Resolve absolute path to the script directory
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" &> /dev/null && pwd)"
 
-LLAMA_API="${LLAMA_API_URL:-http://127.0.0.1:8080/v1/chat/completions}"
+LLAMA_API="${LLAMA_API_URL:-http://127.0.0.1:9931/v1/chat/completions}"
 MCP_SERVER="$SCRIPT_DIR/mcp_server.sh"
 
 # Start the MCP coproc
