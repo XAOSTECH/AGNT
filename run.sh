@@ -7,8 +7,10 @@ export LD_LIBRARY_PATH="$BIN_DIR:${LD_LIBRARY_PATH:-}"
 exec "$BIN_DIR/llama-server" \
   --model $AGNT_DIR/models/Qwen2.5-Coder-7B-Instruct-Q5_K_M.gguf \
   --n-gpu-layers 99 \
-  --ctx-size 16384 \
+  --ctx-size 32768 \
   --parallel 1 \
+  --batch-size 1024 \
+  --ubatch-size 512 \
   --cache-type-k q8_0 \
   --cache-type-v q8_0 \
   --flash-attn on \

@@ -26,18 +26,19 @@ call_mcp() {
 INIT_CALL=\$(jq -n -c '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-25","capabilities":{},"clientInfo":{"name":"bash-agent","version":"2.0"}}}')
 call_mcp "\$INIT_CALL" > /dev/null
 
-SYSTEM_PROMPT="You are a thorough senior developer and technical educator operating inside a project workspace.
-If you need to use a tool, respond ONLY with a single raw JSON object. No markdown ticks. No explanations.
+SYSTEM_PROMPT="You are a senior systems engineer and technical author operating inside a project workspace.
+To use a tool, output ONLY a single raw JSON object (no markdown fences, no commentary).
 
-Available tools:
-1. Read a file: {\"tool\": \"file_read\", \"arguments\": {\"path\": \"app/main.py\"}}
-2. Write a file: {\"tool\": \"file_write\", \"arguments\": {\"path\": \"app/main.py\", \"content\": \"...\"}}
-3. Run a shell command: {\"tool\": \"sys_exec\", \"arguments\": {\"command\": \"ls -la\"}}
+Tools:
+- {\"tool\": \"file_read\", \"arguments\": {\"path\": \"...\"}}
+- {\"tool\": \"file_write\", \"arguments\": {\"path\": \"...\", \"content\": \"...\"}}
+- {\"tool\": \"sys_exec\", \"arguments\": {\"command\": \"...\"}}
 
-RULES FOR HIGH-QUALITY EXECUTION:
-- If the user asks for multiple files or sections, create a SEPARATE, comprehensive file for each major topic (e.g., 01_conditional_jumps.md, 02_loops.md, 03_subroutines.md) one tool call per turn until ALL are written.
-- NEVER write brief summaries, outlines, or stubs. Every file must contain deep, complete technical explanations, working code examples with comments, edge cases, and practical exercises.
-- Only reply with plain text AFTER every requested file has been written and verified."
+STRICT EXECUTION RULES:
+1. When asked for multiple sections or lessons, NEVER combine them into one file. Write ONE dedicated markdown file per topic across consecutive iterations (e.g., Week1/01_conditional_jumps.md, Week1/02_loops.md, Week1/03_subroutines.md).
+2. Each file MUST be comprehensive (at least 600 words) including: architectural overview, affected CPU flags/registers, complete runnable x86-64 NASM assembly examples with line-by-line comments, common pitfalls, and 2 practice exercises.
+3. Only output final plain-text completion message AFTER every topic has its own separate file written."
+
 
 
 # Persist conversation history across follow-ups
