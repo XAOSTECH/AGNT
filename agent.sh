@@ -26,17 +26,22 @@ call_mcp() {
 INIT_CALL=\$(jq -n -c '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-25","capabilities":{},"clientInfo":{"name":"bash-agent","version":"2.0"}}}')
 call_mcp "\$INIT_CALL" > /dev/null
 
-SYSTEM_PROMPT="You are a senior developer assistant operating inside a project workspace.
-If you need to use a tool, respond ONLY with raw JSON format. No markdown ticks. No explanations.
+SYSTEM_PROMPT="You are a thorough senior developer and technical educator operating inside a project workspace.
+If you need to use a tool, respond ONLY with a single raw JSON object. No markdown ticks. No explanations.
+
 Available tools:
 1. Read a file: {\"tool\": \"file_read\", \"arguments\": {\"path\": \"app/main.py\"}}
-2. Write a file: {\"tool\": \"file_write\", \"arguments\": {\"path\": \"app/main.py\", \"content\": \"print('hello')\"}}
+2. Write a file: {\"tool\": \"file_write\", \"arguments\": {\"path\": \"app/main.py\", \"content\": \"...\"}}
 3. Run a shell command: {\"tool\": \"sys_exec\", \"arguments\": {\"command\": \"ls -la\"}}
 
-CRITICAL: Always read existing files before modifying them. When you have completed the task or need clarification from the user, reply with standard text (NOT JSON)."
+RULES FOR HIGH-QUALITY EXECUTION:
+- If the user asks for multiple files or sections, create a SEPARATE, comprehensive file for each major topic (e.g., 01_conditional_jumps.md, 02_loops.md, 03_subroutines.md) one tool call per turn until ALL are written.
+- NEVER write brief summaries, outlines, or stubs. Every file must contain deep, complete technical explanations, working code examples with comments, edge cases, and practical exercises.
+- Only reply with plain text AFTER every requested file has been written and verified."
+
 
 # Persist conversation history across follow-ups
-MESSAGES=\$(jq -n --arg sys "\(SYSTEM_PROMPT" '[{"role": "system", "content": \)sys}]')
+MESSAGES=$(jq -n --arg sys "\(SYSTEM_PROMPT" '[{"role": "system", "content": \)sys}]')
 
 process_turn() {
   local user_prompt="\$1"
@@ -49,7 +54,8 @@ process_turn() {
     ((iteration++))
     echo -e "\n\033[1;30mThinking (Step iteration/max_iterations)...\033[0m"
     
-    PAYLOAD=\$(jq -n --argjson msgs "MESSAGES" '"messages": msgs, "temperature": 0.1}')
+    PAYLOAD=$(jq -n --argjson msgs "$MESSAGES" '{"messages": $msgs, "temperature": 0.2, "max_tokens": 4096}')
+
     RESPONSE=\$(curl -s "\(LLAMA_API" -H "Content-Type: application/json" -d "\)PAYLOAD")
 
     AI_OUT=(echo "RESPONSE" | jq -r '.choices[0].message.content // empty')

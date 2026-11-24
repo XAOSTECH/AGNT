@@ -45,7 +45,7 @@ while IFS= read -r line; do
         
         if [[ "$conf" =~ ^[Yy]$ ]]; then
           mkdir -p "$(dirname "$path")"
-          echo "$content" > "$path"
+          printf '%s\n' "$content" > "$path"
           echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"File written successfully.\"}]}}"
         else
           echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"ACTION DENIED BY OPERATOR.\"}]}}"
