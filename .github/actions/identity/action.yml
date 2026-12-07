@@ -26,11 +26,11 @@ inputs:
   bot-name:
     description: Git display name for commits and tags (vars.BOT_NAME)
     required: false
-    default: ''
+    default: 'xaos-bot'
   bot-email:
     description: Bot GitHub noreply email (e.g., 12345+bot@users.noreply.github.com)
     required: false
-    default: ''
+    default: '262248812+xaos-bot@users.noreply.github.com'
 
 outputs:
   gpg-outcome:
@@ -40,6 +40,12 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: Configure git defaults
+      shell: bash
+      run: |
+        git config --global init.defaultBranch main
+        git config --global advice.detachedHead false
+
     - name: Register GPG key to bot GitHub profile
       shell: bash
       env:
