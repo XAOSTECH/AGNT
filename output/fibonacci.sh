@@ -28,12 +28,12 @@ fibonacci_nth() {
 is_fibonacci() {
     local num=$1
     local a=0 b=1
-    while [ $b -lt $num ]; do
+    while [ $b -lt "$num" ]; do
         local temp=$b
         b=$((temp + a))
         a=$temp
     done
-    if [ $b -eq $num ]; then
+    if [ $b -eq "$num" ]; then
         echo "true"
     else
         echo "false"
