@@ -15,7 +15,7 @@ while IFS= read -r line; do
       ;;
 
     "tools/list")
-      echo '{"jsonrpc":"2.0","id":'$id',"result":{"tools":['
+      echo '{"jsonrpc":"2.0","id":'"$id"',"result":{"tools":['
       echo '{"name":"list_dir","description":"List files in a directory.","inputSchema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}},'
       echo '{"name":"file_read","description":"Read the full contents of a file.","inputSchema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}},'
       echo '{"name":"file_write","description":"Create a NEW file or completely overwrite an existing file.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}},'
