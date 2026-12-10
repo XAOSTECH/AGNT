@@ -3,8 +3,8 @@
 # Function to generate Fibonacci sequence
 fibonacci() {
     local a=0 b=1
-    for (( i=0; i<=$1; i++ )); do
-        echo -n "$a ";
+    for ((i = 0; i <= $1; i++)); do
+        echo -n "$a "
         local temp=$a
         a=$b
         b=$((temp + b))
@@ -16,7 +16,7 @@ fibonacci() {
 fibonacci_nth() {
     local n=$1
     local a=0 b=1
-    for (( i=0; i<n; i++ )); do
+    for ((i = 0; i < n; i++)); do
         local temp=$a
         a=$b
         b=$((temp + b))
