@@ -48,7 +48,7 @@ POSITIONAL=()
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        -s|--session|--resume)
+        -s | --session | --resume)
             [[ $# -ge 2 ]] || {
                 echo "agent.sh: $1 requires a session ID" >&2
                 exit 2
@@ -56,7 +56,7 @@ while [[ $# -gt 0 ]]; do
             SESSION_ID="$2"
             shift 2
             ;;
-        -w|--workspace)
+        -w | --workspace)
             [[ $# -ge 2 ]] || {
                 echo "agent.sh: $1 requires a workspace path" >&2
                 exit 2
@@ -68,7 +68,7 @@ while [[ $# -gt 0 ]]; do
             CLEAR_SESSION=1
             shift
             ;;
-        -h|--help)
+        -h | --help)
             usage
             exit 0
             ;;
@@ -229,7 +229,7 @@ process_turn() {
 
     local iteration=0
     while [[ "$iteration" -lt "$MAX_ITERATIONS" ]]; do
-        ((iteration+=1))
+        ((iteration += 1))
         echo -e "\n\033[1;30mThinking (step $iteration/$MAX_ITERATIONS)...\033[0m"
 
         trim_context
@@ -302,7 +302,7 @@ process_turn() {
 
         if [[ -n "$tool_name" ]]; then
             echo -e "\033[1;36m[Tool Call]\033[0m $tool_name"
-            ((MCP_REQUEST_ID+=1))
+            ((MCP_REQUEST_ID += 1))
             MCP_CALL="$(jq -nc \
                 --argjson id "$MCP_REQUEST_ID" \
                 --arg name "$tool_name" \
