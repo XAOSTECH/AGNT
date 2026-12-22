@@ -48,7 +48,7 @@ while [[ $# -gt 0 ]]; do
             ROUTER_MODE=1
             shift
             ;;
-        --model|-m)
+        --model | -m)
             [[ $# -ge 2 ]] || {
                 echo "run.sh: --model requires a model path" >&2
                 exit 2
@@ -56,7 +56,7 @@ while [[ $# -gt 0 ]]; do
             MODEL_ARG="$2"
             shift 2
             ;;
-        -hf|-hfr|--hf-repo|-dr|--docker-repo|--model-url)
+        -hf | -hfr | --hf-repo | -dr | --docker-repo | --model-url)
             HF_MODEL_REQUEST=1
             EXTRA_ARGS+=("$1")
             shift
