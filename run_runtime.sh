@@ -23,7 +23,7 @@ POSITIONAL=()
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        llama|llama.cpp)
+        llama | llama.cpp)
             RUNTIME="llama"
             shift
             ;;
@@ -31,11 +31,11 @@ while [[ $# -gt 0 ]]; do
             RUNTIME="ollama"
             shift
             ;;
-        openai|openai-compatible)
+        openai | openai-compatible)
             RUNTIME="openai"
             shift
             ;;
-        -h|--help)
+        -h | --help)
             usage
             exit 0
             ;;
@@ -47,13 +47,13 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$RUNTIME" in
-    llama|llama.cpp)
+    llama | llama.cpp)
         exec "$SCRIPT_DIR/run.sh" "${POSITIONAL[@]}"
         ;;
     ollama)
         exec "$SCRIPT_DIR/run_ollama.sh" "${POSITIONAL[@]}"
         ;;
-    openai|openai-compatible)
+    openai | openai-compatible)
         API_URL="${AGNT_API_URL:-${LLAMA_API_URL:-}}"
         if [[ -z "$API_URL" ]]; then
             echo "AGNT_API_URL or LLAMA_API_URL must identify an existing OpenAI-compatible endpoint." >&2
