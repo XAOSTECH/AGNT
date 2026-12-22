@@ -4,7 +4,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 AGNT_DIR="${AGNT_DIR:-$SCRIPT_DIR}"
-LLAMA_API="${LLAMA_API_URL:-http://127.0.0.1:9931/v1/chat/completions}"
+LOCAL_LLM_API="${AGNT_API_URL:-${LLAMA_API_URL:-http://127.0.0.1:9931/v1/chat/completions}}"
 MCP_SERVER="${AGNT_MCP_SERVER:-$SCRIPT_DIR/mcp_server.sh}"
 SESSIONS_DIR="${AGNT_SESSIONS_DIR:-$AGNT_DIR/sessions}"
 SESSION_ID="${AGNT_SESSION_ID:-default}"
@@ -29,7 +29,9 @@ Options:
   -h, --help        Show this help
 
 Environment:
-  LLAMA_API_URL         OpenAI-compatible chat endpoint
+  AGNT_API_URL          OpenAI-compatible chat endpoint
+  LLAMA_API_URL         Legacy llama.cpp endpoint override
+  AGNT_RUNTIME          Runtime label for operator diagnostics
   AGNT_SESSION_ID       Default session ID
   AGNT_SESSIONS_DIR     Persistent session directory
   AGNT_WORKSPACE        MCP workspace boundary
@@ -115,6 +117,57 @@ Mandatory workflow:
 - Keep shell commands inside the selected workspace.
 - When blocked by approval or missing information, stop and explain the blocker.
 - Do not claim a test or runtime action that was not performed."
+
+TOOLS="$(jq -nc '[
+    {
+        type:"function",
+        function:{
+            name:"list_dir",
+            description:"List a directory inside the selected workspace.",
+            parameters:{type:"object",properties:{path:{type:"string"}},required:["path"]}
+        }
+    },
+    {
+        type:"function",
+        function:{
+            name:"file_read",
+            description:"Read a text file inside the selected workspace.",
+            parameters:{type:"object",properties:{path:{type:"string"}},required:["path"]}
+        }
+    },
+    {
+        type:"function",
+        function:{
+            name:"file_write",
+            description:"Create a brand-new text file inside the selected workspace.",
+            parameters:{type:"object",properties:{path:{type:"string"},content:{type:"string"}},required:["path","content"]}
+        }
+    },
+    {
+        type:"function",
+        function:{
+            name:"file_append",
+            description:"Append text to an existing file inside the selected workspace.",
+            parameters:{type:"object",properties:{path:{type:"string"},content:{type:"string"}},required:["path","content"]}
+        }
+    },
+    {
+        type:"function",
+        function:{
+            name:"file_replace",
+            description:"Replace one exact text block in an existing workspace file.",
+            parameters:{type:"object",properties:{path:{type:"string"},old_text:{type:"string"},new_text:{type:"string"}},required:["path","old_text","new_text"]}
+        }
+    },
+    {
+        type:"function",
+        function:{
+            name:"sys_exec",
+            description:"Run an allowlisted command inside the selected workspace.",
+            parameters:{type:"object",properties:{command:{type:"string"}},required:["command"]}
+        }
+    }
+]')"
 
 mkdir -p -- "$SESSION_DIR"
 
@@ -238,12 +291,14 @@ process_turn() {
         if [[ -n "$MODEL_NAME" ]]; then
             payload="$(jq -nc \
                 --argjson msgs "$MESSAGES" \
+                --argjson tools "$TOOLS" \
                 --arg model "$MODEL_NAME" \
-                '{model:$model,messages:$msgs,temperature:0.15,max_tokens:4096}')"
+                '{model:$model,messages:$msgs,tools:$tools,parallel_tool_calls:false,temperature:0.15,max_tokens:4096}')"
         else
             payload="$(jq -nc \
                 --argjson msgs "$MESSAGES" \
-                '{messages:$msgs,temperature:0.15,max_tokens:4096}')"
+                --argjson tools "$TOOLS" \
+                '{messages:$msgs,tools:$tools,parallel_tool_calls:false,temperature:0.15,max_tokens:4096}')"
         fi
 
         local response
@@ -251,7 +306,7 @@ process_turn() {
             --max-time "$API_TIMEOUT" \
             --header "Content-Type: application/json" \
             --data-binary "$payload" \
-            "$LLAMA_API")"; then
+            "$LOCAL_LLM_API")"; then
             echo -e "\033[1;31m[Error]\033[0m The local LLM endpoint request failed."
             break
         fi
@@ -289,13 +344,19 @@ process_turn() {
             local native_tool_name
             local native_tool_args
             native_tool_name="$(jq -r '.choices[0].message.tool_calls[0].function.name // empty' <<<"$response")"
-            native_tool_args="$(jq -r '.choices[0].message.tool_calls[0].function.arguments // empty' <<<"$response")"
+            native_tool_args="$(jq -c '.choices[0].message.tool_calls[0].function.arguments // {}' <<<"$response")"
             if [[ -n "$native_tool_name" ]]; then
                 tool_name="$native_tool_name"
-                if jq -e 'type == "object"' >/dev/null 2>&1 <<<"$native_tool_args"; then
+                if jq -e 'type == "string"' >/dev/null 2>&1 <<<"$native_tool_args"; then
+                    local native_tool_args_text
+                    native_tool_args_text="$(jq -r '.' <<<"$native_tool_args")"
+                    if jq -e 'type == "object"' >/dev/null 2>&1 <<<"$native_tool_args_text"; then
+                        tool_args="$(jq -c '.' <<<"$native_tool_args_text")"
+                    else
+                        tool_args="{}"
+                    fi
+                elif jq -e 'type == "object"' >/dev/null 2>&1 <<<"$native_tool_args"; then
                     tool_args="$(jq -c '.' <<<"$native_tool_args")"
-                elif [[ -n "$native_tool_args" ]]; then
-                    tool_args="{}"
                 fi
             fi
         fi
@@ -320,14 +381,38 @@ process_turn() {
             append_transcript "tool_call" "$tool_name"
             append_transcript "observation" "$TOOL_RESULT"
 
-            MESSAGES="$(jq -c \
-                --arg ai "$ai_out" \
-                --arg observation "$TOOL_RESULT" '
-                . + [
-                    {"role":"assistant","content":$ai},
-                    {"role":"user","content":"Observation: "+$observation}
-                ]
-            ' <<<"$MESSAGES")"
+            local native_tool_calls
+            native_tool_calls="$(jq -c '.choices[0].message.tool_calls // []' <<<"$response")"
+            if jq -e 'length > 0' >/dev/null 2>&1 <<<"$native_tool_calls"; then
+                local native_tool_call_id
+                native_tool_call_id="$(jq -r '.[0].id // empty' <<<"$native_tool_calls")"
+                MESSAGES="$(jq -c \
+                    --arg ai "$ai_out" \
+                    --arg observation "$TOOL_RESULT" \
+                    --arg id "$native_tool_call_id" \
+                    --argjson tool_calls "$native_tool_calls" '
+                    . + [
+                        {
+                            role:"assistant",
+                            content:(if $ai == "" then null else $ai end),
+                            tool_calls:$tool_calls
+                        },
+                        (
+                            {role:"tool",content:$observation}
+                            + (if $id == "" then {} else {tool_call_id:$id} end)
+                        )
+                    ]
+                ' <<<"$MESSAGES")"
+            else
+                MESSAGES="$(jq -c \
+                    --arg ai "$ai_out" \
+                    --arg observation "$TOOL_RESULT" '
+                    . + [
+                        {"role":"assistant","content":$ai},
+                        {"role":"user","content":"Observation: "+$observation}
+                    ]
+                ' <<<"$MESSAGES")"
+            fi
             save_state
             continue
         fi
