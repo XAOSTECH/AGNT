@@ -1,13 +1,10 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
-# Example CUDA algorithms
-# Replace the following paths with actual CUDA algorithm files
+set -euo pipefail
 
-# CUDA Matrix Multiplication
-./matrix_multiplication
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
-# CUDA Prime Number Sieve
-./prime_sieve
+export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
+export AGNT_N_GPU_LAYERS="${AGNT_N_GPU_LAYERS:-99}"
 
-# CUDA Mandelbrot Set
-./mandelbrot_set
+exec "$SCRIPT_DIR/run.sh" "$@"

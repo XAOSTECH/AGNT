@@ -1,3 +1,9 @@
-llama.cpp
-models
-**/build
+/llama.cpp/
+/models/
+/cache/
+/sessions/
+/output/
+/mcp_server.log
+/.env
+/config.env
+**/build/
