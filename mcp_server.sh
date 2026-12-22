@@ -111,10 +111,10 @@ spawn_subagent_task() {
         SUBAGENT_RESULT='{"status":"error","result":"Invalid sub-agent depth configuration."}'
         return 0
     fi
-    if [[ ! "$MAX_SUBAGENTS" =~ ^[0-9]+$ ||
-        ! "$SUBAGENT_MAX_ITERATIONS" =~ ^[0-9]+$ ||
-        ! "$SUBAGENT_TIMEOUT" =~ ^[0-9]+$ ||
-        ! "$SUBAGENT_MAX_OUTPUT" =~ ^[0-9]+$ ]]; then
+    if [[ ! "$MAX_SUBAGENTS" =~ ^[0-9]+$
+        || ! "$SUBAGENT_MAX_ITERATIONS" =~ ^[0-9]+$
+        || ! "$SUBAGENT_TIMEOUT" =~ ^[0-9]+$
+        || ! "$SUBAGENT_MAX_OUTPUT" =~ ^[0-9]+$ ]]; then
         SUBAGENT_RESULT='{"status":"error","result":"Invalid sub-agent resource limit."}'
         return 0
     fi
