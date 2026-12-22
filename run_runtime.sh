@@ -14,6 +14,7 @@ Environment:
   AGNT_RUNTIME  llama, ollama or openai
 
 For llama.cpp and Ollama, this script execs the matching host runner.
+The host runners start dedicated containers.
 For an openai runtime, AGNT_API_URL is used and no process is started.
 EOF
 }
