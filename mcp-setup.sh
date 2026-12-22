@@ -133,10 +133,10 @@ if [[ "$CHECK_ONLY" == "1" ]]; then
     [[ -n "$RUNTIME" ]] || exit 1
     case "$RUNTIME" in
         llama)
-            [[ -n "$LLAMA_SERVER" ]] || exit 1
+            [[ -n "$API_URL" ]] || exit 1
             ;;
         ollama)
-            [[ -n "$OLLAMA_BIN" ]] || exit 1
+            [[ -n "$API_URL" ]] || exit 1
             ;;
         openai)
             [[ -n "$API_URL" ]] || exit 1
