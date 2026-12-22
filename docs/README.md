@@ -143,6 +143,41 @@ Resume an existing session with the same ID. The active context is stored in `se
 
 The context window retains the system prompt and the latest messages. The full session log remains on disk for operator inspection.
 
+## Sub-agent delegation
+
+The parent agent can spawn bounded sub-agents for independent subtasks:
+
+- `spawn_subagent` runs one named subtask and returns a verified result.
+- `spawn_subagents` runs a small list sequentially.
+- Sub-agent output is persisted as a child session under the parent session.
+- Sub-agents inherit the selected llama.cpp, Ollama or OpenAI-compatible endpoint.
+- Sub-agents inherit the workspace and approval policy.
+- Sub-agent shell and file tools use the same MCP boundary as the parent.
+
+Sub-agent defaults:
+
+- `AGNT_ALLOW_SUBAGENTS=1`
+- `AGNT_MAX_SUBAGENTS=3`
+- `AGNT_MAX_SUBAGENT_DEPTH=2`
+- `AGNT_MAX_SUBAGENT_BATCH=3`
+- `AGNT_SUBAGENT_MAX_ITERATIONS=10`
+- `AGNT_SUBAGENT_CONTEXT_MESSAGES=40`
+- `AGNT_SUBAGENT_TIMEOUT=900`
+- `AGNT_SUBAGENT_MAX_OUTPUT=16384`
+
+Set `AGNT_ALLOW_SUBAGENTS=0` to disable delegation completely. Set `AGNT_MAX_SUBAGENT_DEPTH=1` to allow one sub-agent level without grandchildren.
+
+Sub-agent sessions are stored below the parent session:
+
+```text
+sessions/<parent-id>/subagents/<child-id>/messages.json
+sessions/<parent-id>/subagents/<child-id>/transcript.jsonl
+sessions/<parent-id>/subagents/<child-id>/state.json
+sessions/<parent-id>/subagents.jsonl
+```
+
+Sub-agent delegation is model-directed. The parent remains responsible for synthesising results and verifying work. Sub-agents do not provide unrestricted recursive execution.
+
 ## MCP workspace boundary
 
 `mcp_server.sh` resolves file paths beneath `AGNT_WORKSPACE`. It:
