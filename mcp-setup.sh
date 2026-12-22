@@ -4,6 +4,18 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 AGNT_DIR="${AGNT_DIR:-$SCRIPT_DIR}"
+USER_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/agnt/config.env"
+
+if [[ -f "$USER_CONFIG" ]]; then
+    # shellcheck disable=SC1090
+    source "$USER_CONFIG"
+fi
+AGNT_DIR="${AGNT_DIR:-$SCRIPT_DIR}"
+REPO_CONFIG="$AGNT_DIR/config.env"
+if [[ -f "$REPO_CONFIG" ]]; then
+    # shellcheck disable=SC1090
+    source "$REPO_CONFIG"
+fi
 
 usage() {
     cat <<EOF
@@ -75,10 +87,12 @@ if [[ -z "$RUNTIME" ]]; then
         RUNTIME="ollama"
     elif [[ -n "${AGNT_API_URL:-}" ]]; then
         RUNTIME="openai"
+    elif [[ -n "${LLAMA_API_URL:-}" ]]; then
+        RUNTIME="llama"
     fi
 fi
 
-API_URL="${AGNT_API_URL:-}"
+API_URL="${AGNT_API_URL:-${LLAMA_API_URL:-}}"
 case "$RUNTIME" in
     llama)
         [[ -n "$API_URL" ]] || API_URL="${LLAMA_API_URL:-http://127.0.0.1:9931/v1/chat/completions}"
