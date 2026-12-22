@@ -9,12 +9,16 @@ usage() {
     cat <<EOF
 Usage: mcp-setup.sh [--check] [--print-env]
 
-Recognise an existing host AGNT checkout and its llama.cpp runtime.
+Recognise an existing host AGNT checkout and its local inference runtimes.
 
 Environment:
-  AGNT_DIR  Host checkout directory (default: script directory)
+  AGNT_DIR         Host checkout directory (default: script directory)
+  AGNT_LLAMA_SERVER  llama.cpp server executable
+  AGNT_OLLAMA_BIN  Ollama executable
+  AGNT_RUNTIME     llama, ollama or openai
+  AGNT_API_URL     OpenAI-compatible chat-completions endpoint
 
-This script does not download AGNT, llama.cpp or model files.
+This script does not download AGNT, llama.cpp, Ollama or model files.
 EOF
 }
 
@@ -50,6 +54,11 @@ if [[ -z "$LLAMA_SERVER" ]]; then
     fi
 fi
 
+OLLAMA_BIN="${AGNT_OLLAMA_BIN:-}"
+if [[ -z "$OLLAMA_BIN" ]] && command -v ollama >/dev/null 2>&1; then
+    OLLAMA_BIN="$(command -v ollama)"
+fi
+
 MODEL_COUNT=0
 if [[ -d "${AGNT_MODELS_DIR:-$AGNT_DIR/models}" ]]; then
     mapfile -d '' MODEL_FILES < <(
@@ -58,21 +67,68 @@ if [[ -d "${AGNT_MODELS_DIR:-$AGNT_DIR/models}" ]]; then
     MODEL_COUNT=${#MODEL_FILES[@]}
 fi
 
+RUNTIME="${AGNT_RUNTIME:-}"
+if [[ -z "$RUNTIME" ]]; then
+    if [[ -n "$LLAMA_SERVER" ]]; then
+        RUNTIME="llama"
+    elif [[ -n "$OLLAMA_BIN" ]]; then
+        RUNTIME="ollama"
+    elif [[ -n "${AGNT_API_URL:-}" ]]; then
+        RUNTIME="openai"
+    fi
+fi
+
+API_URL="${AGNT_API_URL:-}"
+case "$RUNTIME" in
+    llama)
+        [[ -n "$API_URL" ]] || API_URL="${LLAMA_API_URL:-http://127.0.0.1:9931/v1/chat/completions}"
+        ;;
+    ollama)
+        [[ -n "$API_URL" ]] || API_URL="${AGNT_OLLAMA_API_URL:-http://127.0.0.1:11434/v1/chat/completions}"
+        ;;
+esac
+
 if [[ "$PRINT_ENV" == "1" ]]; then
     printf 'export AGNT_DIR=%q\n' "$AGNT_DIR"
     printf 'export AGNT_MODELS_DIR=%q\n' "${AGNT_MODELS_DIR:-$AGNT_DIR/models}"
+    if [[ -n "$RUNTIME" ]]; then
+        printf 'export AGNT_RUNTIME=%q\n' "$RUNTIME"
+    fi
+    if [[ -n "$API_URL" ]]; then
+        printf 'export AGNT_API_URL=%q\n' "$API_URL"
+    fi
     if [[ -n "$LLAMA_SERVER" ]]; then
         printf 'export AGNT_LLAMA_SERVER=%q\n' "$LLAMA_SERVER"
+    fi
+    if [[ -n "$OLLAMA_BIN" ]]; then
+        printf 'export AGNT_OLLAMA_BIN=%q\n' "$OLLAMA_BIN"
     fi
 fi
 
 if [[ "$CHECK_ONLY" == "1" || "$PRINT_ENV" == "1" ]]; then
     echo "AGNT_DIR=$AGNT_DIR"
+    echo "runtime=${RUNTIME:-not set}"
+    echo "API URL=${API_URL:-not set}"
     echo "llama-server=${LLAMA_SERVER:-not found}"
+    echo "ollama=${OLLAMA_BIN:-not found}"
     echo "GGUF models=$MODEL_COUNT"
 fi
 
 if [[ "$CHECK_ONLY" == "1" ]]; then
     [[ -d "$AGNT_DIR" ]] || exit 1
-    [[ -n "$LLAMA_SERVER" ]] || exit 1
+    [[ -n "$RUNTIME" ]] || exit 1
+    case "$RUNTIME" in
+        llama)
+            [[ -n "$LLAMA_SERVER" ]] || exit 1
+            ;;
+        ollama)
+            [[ -n "$OLLAMA_BIN" ]] || exit 1
+            ;;
+        openai)
+            [[ -n "$API_URL" ]] || exit 1
+            ;;
+        *)
+            exit 1
+            ;;
+    esac
 fi
