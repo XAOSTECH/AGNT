@@ -40,7 +40,7 @@ while [[ $# -gt 0 ]]; do
             CHECK_ONLY=1
             shift
             ;;
-        --model|-m)
+        --model | -m)
             [[ $# -ge 2 ]] || {
                 echo "run_ollama.sh: --model requires a model name" >&2
                 exit 2
@@ -56,7 +56,7 @@ while [[ $# -gt 0 ]]; do
             OLLAMA_HOST="$2"
             shift 2
             ;;
-        -h|--help)
+        -h | --help)
             usage
             exit 0
             ;;
