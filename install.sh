@@ -416,7 +416,13 @@ print_status() {
     fi
     if [[ "$MODE" == "container" || "$MODE" == "both" ]]; then
         echo "Container runtime: ${CONTAINER_RUNTIME:-not found}"
-        echo "Container image: $CONTAINER_IMAGE"
+        if [[ "$RUNTIME" == "llama" ]]; then
+            echo "Inference image: ${AGNT_LLAMA_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-cuda}"
+        elif [[ "$RUNTIME" == "ollama" ]]; then
+            echo "Inference image: ${AGNT_OLLAMA_IMAGE:-docker.io/ollama/ollama:latest}"
+        else
+            echo "Container image: $CONTAINER_IMAGE"
+        fi
     fi
 }
 
@@ -609,6 +615,8 @@ save_configuration() {
         printf 'export AGNT_OLLAMA_MODEL=%q\n' "$OLLAMA_MODEL"
         printf 'export AGNT_CONTAINER_RUNTIME=%q\n' "$CONTAINER_RUNTIME"
         printf 'export AGNT_CONTAINER_IMAGE=%q\n' "$CONTAINER_IMAGE"
+        printf 'export AGNT_LLAMA_IMAGE=%q\n' "${AGNT_LLAMA_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-cuda}"
+        printf 'export AGNT_OLLAMA_IMAGE=%q\n' "${AGNT_OLLAMA_IMAGE:-docker.io/ollama/ollama:latest}"
         printf 'export AGNT_LLAMA_CUDA=%q\n' "$CUDA_MODE"
     } >"$REPO_CONFIG"
 
@@ -654,31 +662,46 @@ else
             echo "No Podman or Docker executable was detected." >&2
             exit 1
         fi
-        CONTAINER_ARGS=(
-            --runtime "$RUNTIME"
-            --workspace "$WORKSPACE"
-            --container-runtime "$CONTAINER_RUNTIME"
-            --container-image "$CONTAINER_IMAGE"
-        )
-        if [[ "$RUNTIME" == "openai" || "$API_URL_EXPLICIT" == "1" ]]; then
-            CONTAINER_ARGS+=(--api-url "$API_URL")
-        fi
-        if [[ -n "$OLLAMA_MODEL" ]]; then
-            CONTAINER_ARGS+=(--model "$OLLAMA_MODEL")
-        fi
-        if [[ "$PULL_IMAGE" == "1" ]]; then
-            CONTAINER_ARGS+=(--pull-image)
-        fi
-        if [[ "$RECREATE_CONTAINER" == "1" ]]; then
-            CONTAINER_ARGS+=(--recreate)
-        fi
-        if [[ "$CONTAINER_SMOKE" == "1" ]]; then
-            CONTAINER_ARGS+=(--smoke)
+        if [[ "$RUNTIME" == "llama" || "$RUNTIME" == "ollama" ]]; then
+            CONTAINER_ARGS=(
+                "$RUNTIME"
+                --container-runtime "$CONTAINER_RUNTIME"
+            )
+            if [[ "$RUNTIME" == "llama" && -n "$MODEL" ]]; then
+                CONTAINER_ARGS+=(--model "$MODEL")
+            fi
+            if [[ "$RUNTIME" == "ollama" && -n "$OLLAMA_MODEL" ]]; then
+                CONTAINER_ARGS+=(--model "$OLLAMA_MODEL")
+            fi
+            if [[ "$RUNTIME" == "llama" ]]; then
+                LLAMA_IMAGE="${AGNT_LLAMA_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-cuda}"
+                CONTAINER_ARGS+=(--image "$LLAMA_IMAGE")
+            else
+                OLLAMA_IMAGE="${AGNT_OLLAMA_IMAGE:-docker.io/ollama/ollama:latest}"
+                CONTAINER_ARGS+=(--image "$OLLAMA_IMAGE")
+            fi
+            if [[ "$PULL_IMAGE" == "1" ]]; then
+                CONTAINER_ARGS+=(--pull-image)
+            fi
+            if [[ "$RECREATE_CONTAINER" == "1" ]]; then
+                CONTAINER_ARGS+=(--recreate)
+            fi
+            if [[ "$DRY_RUN" == "1" ]]; then
+                CONTAINER_ARGS+=(--dry-run)
+            fi
+        else
+            echo "OpenAI-compatible endpoints have no inference container to start." >&2
+            echo "Use the existing endpoint with AGNT_API_URL=$API_URL." >&2
+            CONTAINER_ARGS=()
         fi
         if [[ "$DRY_RUN" == "1" ]]; then
-            CONTAINER_ARGS+=(--dry-run)
+            "$SCRIPT_DIR/run_inference_container.sh" "${CONTAINER_ARGS[@]}"
+        elif [[ ${#CONTAINER_ARGS[@]} -gt 0 ]]; then
+            if [[ "$CONTAINER_SMOKE" == "1" ]]; then
+                CONTAINER_ARGS+=(--smoke)
+            fi
+            "$SCRIPT_DIR/run_inference_container.sh" "${CONTAINER_ARGS[@]}"
         fi
-        "$SCRIPT_DIR/containerise.sh" "${CONTAINER_ARGS[@]}"
     fi
 fi
 
@@ -687,7 +710,7 @@ save_configuration
 echo
 echo "Next:"
 if [[ "$RUNTIME" == "llama" ]]; then
-    echo "  Start host llama.cpp: AGNT_MODEL=<GGUF> ./run_cuda.sh"
+    echo "  Start llama.cpp container: AGNT_MODEL=<GGUF> ./run_cuda.sh --recreate"
 elif [[ "$RUNTIME" == "ollama" ]]; then
     echo "  Start host Ollama: ./run_ollama.sh"
 else
