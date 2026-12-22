@@ -9,6 +9,20 @@ MAX_FILE_BYTES="${AGNT_MAX_FILE_BYTES:-1048576}"
 ALLOW_EXEC="${AGNT_MCP_ALLOW_EXEC:-0}"
 EXEC_TIMEOUT="${AGNT_MCP_EXEC_TIMEOUT:-30}"
 AGNT_LOG="${AGNT_LOG:-/tmp/agnt-mcp.log}"
+AGNT_DIR="${AGNT_DIR:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)}"
+AGENT_SH="${AGNT_AGENT_SH:-$AGNT_DIR/agent.sh}"
+SESSIONS_DIR="${AGNT_SESSIONS_DIR:-$AGNT_DIR/sessions}"
+PARENT_SESSION_ID="${AGNT_SESSION_ID:-default}"
+PARENT_SESSION_DIR="${AGNT_SESSION_DIR:-}"
+SUBAGENT_DEPTH="${AGNT_SUBAGENT_DEPTH:-0}"
+MAX_SUBAGENT_DEPTH="${AGNT_MAX_SUBAGENT_DEPTH:-2}"
+MAX_SUBAGENTS="${AGNT_MAX_SUBAGENTS:-3}"
+SUBAGENT_MAX_ITERATIONS="${AGNT_SUBAGENT_MAX_ITERATIONS:-10}"
+SUBAGENT_TIMEOUT="${AGNT_SUBAGENT_TIMEOUT:-900}"
+SUBAGENT_MAX_OUTPUT="${AGNT_SUBAGENT_MAX_OUTPUT:-16384}"
+MAX_SUBAGENT_BATCH="${AGNT_MAX_SUBAGENT_BATCH:-3}"
+ALLOW_SUBAGENTS="${AGNT_ALLOW_SUBAGENTS:-1}"
+SUBAGENT_CONTEXT_MESSAGES="${AGNT_SUBAGENT_CONTEXT_MESSAGES:-40}"
 
 exec 2>>"$AGNT_LOG"
 
@@ -82,6 +96,206 @@ ask_operator() {
     IFS= read -r -n 1 confirmation </dev/tty
     printf '\n' >/dev/tty
     [[ "$confirmation" =~ ^[Yy]$ ]]
+}
+
+spawn_subagent_task() {
+    local task="$1"
+    local name="${2:-}"
+
+    if [[ "${ALLOW_SUBAGENTS:-1}" != "1" ]]; then
+        SUBAGENT_RESULT='{"status":"denied","result":"Sub-agent spawning is disabled."}'
+        return 0
+    fi
+
+    if [[ ! "$SUBAGENT_DEPTH" =~ ^[0-9]+$ || ! "$MAX_SUBAGENT_DEPTH" =~ ^[0-9]+$ ]]; then
+        SUBAGENT_RESULT='{"status":"error","result":"Invalid sub-agent depth configuration."}'
+        return 0
+    fi
+    if [[ ! "$MAX_SUBAGENTS" =~ ^[0-9]+$ ||
+        ! "$SUBAGENT_MAX_ITERATIONS" =~ ^[0-9]+$ ||
+        ! "$SUBAGENT_TIMEOUT" =~ ^[0-9]+$ ||
+        ! "$SUBAGENT_MAX_OUTPUT" =~ ^[0-9]+$ ]]; then
+        SUBAGENT_RESULT='{"status":"error","result":"Invalid sub-agent resource limit."}'
+        return 0
+    fi
+    if [[ ! -x "$AGENT_SH" ]]; then
+        SUBAGENT_RESULT='{"status":"error","result":"Host agent.sh is not available for sub-agent spawning."}'
+        return 0
+    fi
+
+    if ((SUBAGENT_DEPTH >= MAX_SUBAGENT_DEPTH)); then
+        SUBAGENT_RESULT='{"status":"denied","result":"Maximum sub-agent depth reached."}'
+        return 0
+    fi
+
+    if [[ -z "$PARENT_SESSION_DIR" ]]; then
+        PARENT_SESSION_DIR="$SESSIONS_DIR/$PARENT_SESSION_ID"
+    fi
+    mkdir -p -- "$PARENT_SESSION_DIR"
+
+    local count_file="$PARENT_SESSION_DIR/subagents.count"
+    local registry_file="$PARENT_SESSION_DIR/subagents.jsonl"
+    local count=0
+    if [[ -f "$count_file" ]]; then
+        count="$(cat -- "$count_file" 2>/dev/null || printf '0')"
+    fi
+    [[ "$count" =~ ^[0-9]+$ ]] || count=0
+
+    if ((count >= MAX_SUBAGENTS)); then
+        SUBAGENT_RESULT='{"status":"denied","result":"Maximum sub-agent count reached for this parent session."}'
+        return 0
+    fi
+
+    if [[ ${#task} -eq 0 ]]; then
+        SUBAGENT_RESULT='{"status":"error","result":"Sub-agent task cannot be empty."}'
+        return 0
+    fi
+    if [[ ${#task} -gt 65536 ]]; then
+        SUBAGENT_RESULT='{"status":"error","result":"Sub-agent task exceeds the 65536-character limit."}'
+        return 0
+    fi
+
+    local slug
+    if [[ -n "$name" ]]; then
+        slug="$(printf '%s' "$name" | sed -E 's/[^A-Za-z0-9._-]+/_/g' | cut -c1-40)"
+    else
+        slug="task"
+    fi
+    [[ -n "$slug" ]] || slug="task"
+
+    local timestamp
+    timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
+    local child_id="sub-${slug}-${timestamp}-${RANDOM}"
+    local next_depth=$((SUBAGENT_DEPTH + 1))
+    local next_count=$((count + 1))
+    printf '%s\n' "$next_count" >"${count_file}.tmp"
+    mv -f -- "${count_file}.tmp" "$count_file"
+
+    jq -nc \
+        --arg event "started" \
+        --arg parent "$PARENT_SESSION_ID" \
+        --arg id "$child_id" \
+        --arg name "$name" \
+        --arg task "$task" \
+        --arg time "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        --argjson depth "$next_depth" \
+        '{event:$event,parent:$parent,id:$id,name:$name,task:$task,depth:$depth,time:$time}' \
+        >>"$registry_file"
+
+    local output_file
+    output_file="$(mktemp "$PARENT_SESSION_DIR/subagent-output.XXXXXX")"
+    local status=0
+
+    if command -v timeout >/dev/null 2>&1; then
+        timeout --signal=TERM --kill-after=5s "${SUBAGENT_TIMEOUT}s" env \
+            AGNT_RESULT_ONLY=1 \
+            AGNT_SUBAGENT_DEPTH="$next_depth" \
+            AGNT_MAX_SUBAGENT_DEPTH="$MAX_SUBAGENT_DEPTH" \
+            AGNT_MAX_SUBAGENTS="$MAX_SUBAGENTS" \
+            AGNT_SUBAGENT_MAX_ITERATIONS="${SUBAGENT_MAX_ITERATIONS}" \
+            AGNT_SUBAGENT_TIMEOUT="$SUBAGENT_TIMEOUT" \
+            AGNT_SUBAGENT_MAX_OUTPUT="$SUBAGENT_MAX_OUTPUT" \
+            AGNT_CONTEXT_MESSAGES="$SUBAGENT_CONTEXT_MESSAGES" \
+            AGNT_SUBAGENT_PARENT_DIR="$PARENT_SESSION_DIR" \
+            AGNT_PARENT_SESSION_ID="$PARENT_SESSION_ID" \
+            AGNT_SESSIONS_DIR="$SESSIONS_DIR" \
+            AGNT_SESSION_ID="$child_id" \
+            AGNT_SESSION_DIR="$PARENT_SESSION_DIR/subagents/$child_id" \
+            AGNT_SUBAGENT_REGISTRY="$PARENT_SESSION_DIR/subagents/$child_id/subagents.jsonl" \
+            AGNT_WORKSPACE="$ROOT" \
+            AGNT_APPROVAL_MODE="$APPROVAL_MODE" \
+            AGNT_MCP_ALLOW_EXEC="$ALLOW_EXEC" \
+            AGNT_MCP_EXEC_TIMEOUT="$EXEC_TIMEOUT" \
+            AGNT_API_URL="${AGNT_API_URL:-}" \
+            AGNT_MODEL_NAME="${AGNT_MODEL_NAME:-}" \
+            LLAMA_API_URL="${LLAMA_API_URL:-}" \
+            AGNT_RUNTIME="${AGNT_RUNTIME:-llama}" \
+            "$AGENT_SH" --session "$child_id" --workspace "$ROOT" --result-only "$task" \
+            >"$output_file" 2>&1 || status=$?
+    else
+        env \
+            AGNT_RESULT_ONLY=1 \
+            AGNT_SUBAGENT_DEPTH="$next_depth" \
+            AGNT_MAX_SUBAGENT_DEPTH="$MAX_SUBAGENT_DEPTH" \
+            AGNT_MAX_SUBAGENTS="$MAX_SUBAGENTS" \
+            AGNT_SUBAGENT_MAX_ITERATIONS="${SUBAGENT_MAX_ITERATIONS}" \
+            AGNT_SUBAGENT_TIMEOUT="$SUBAGENT_TIMEOUT" \
+            AGNT_SUBAGENT_MAX_OUTPUT="$SUBAGENT_MAX_OUTPUT" \
+            AGNT_CONTEXT_MESSAGES="$SUBAGENT_CONTEXT_MESSAGES" \
+            AGNT_SUBAGENT_PARENT_DIR="$PARENT_SESSION_DIR" \
+            AGNT_PARENT_SESSION_ID="$PARENT_SESSION_ID" \
+            AGNT_SESSIONS_DIR="$SESSIONS_DIR" \
+            AGNT_SESSION_ID="$child_id" \
+            AGNT_SESSION_DIR="$PARENT_SESSION_DIR/subagents/$child_id" \
+            AGNT_SUBAGENT_REGISTRY="$PARENT_SESSION_DIR/subagents/$child_id/subagents.jsonl" \
+            AGNT_WORKSPACE="$ROOT" \
+            AGNT_APPROVAL_MODE="$APPROVAL_MODE" \
+            AGNT_MCP_ALLOW_EXEC="$ALLOW_EXEC" \
+            AGNT_MCP_EXEC_TIMEOUT="$EXEC_TIMEOUT" \
+            AGNT_API_URL="${AGNT_API_URL:-}" \
+            AGNT_MODEL_NAME="${AGNT_MODEL_NAME:-}" \
+            LLAMA_API_URL="${LLAMA_API_URL:-}" \
+            AGNT_RUNTIME="${AGNT_RUNTIME:-llama}" \
+            "$AGENT_SH" --session "$child_id" --workspace "$ROOT" --result-only "$task" \
+            >"$output_file" 2>&1 || status=$?
+    fi
+
+    local result
+    result="$(sed -E 's/\x1B\[[0-9;]*[[:alpha:]]//g' "$output_file" | tr -d '\r' | head -c "$SUBAGENT_MAX_OUTPUT")"
+    [[ -n "$result" ]] || result="Sub-agent returned no final result."
+
+    local result_status="completed"
+    if ((status == 124 || status == 137)); then
+        result_status="timeout"
+    elif ((status != 0)); then
+        result_status="error"
+    fi
+
+    jq -nc \
+        --arg event "completed" \
+        --arg parent "$PARENT_SESSION_ID" \
+        --arg id "$child_id" \
+        --arg status "$result_status" \
+        --arg time "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        --arg result "$result" \
+        --argjson exit_code "$status" \
+        '{event:$event,parent:$parent,id:$id,status:$status,exit_code:$exit_code,time:$time,result:$result}' \
+        >>"$registry_file"
+
+    rm -f -- "$output_file"
+
+    SUBAGENT_RESULT="$(jq -nc \
+        --arg id "$child_id" \
+        --arg status "$result_status" \
+        --argjson depth "$next_depth" \
+        --arg result "$result" \
+        '{id:$id,status:$status,depth:$depth,result:$result}')"
+}
+
+spawn_subagent_batch() {
+    local tasks_json="$1"
+
+    if [[ ! "$MAX_SUBAGENT_BATCH" =~ ^[0-9]+$ ]]; then
+        SUBAGENT_RESULT='{"status":"error","result":"Invalid sub-agent batch limit."}'
+        return 0
+    fi
+
+    if ! jq -e --argjson limit "$MAX_SUBAGENT_BATCH" 'type == "array" and length > 0 and length <= $limit' >/dev/null 2>&1 <<<"$tasks_json"; then
+        SUBAGENT_RESULT='{"status":"error","result":"spawn_subagents requires a non-empty array within the batch limit."}'
+        return 0
+    fi
+
+    local batch='[]'
+    local item name task
+    while IFS= read -r item; do
+        [[ -n "$item" ]] || continue
+        name="$(jq -r '.name // ""' <<<"$item")"
+        task="$(jq -r '.task // ""' <<<"$item")"
+        spawn_subagent_task "$task" "$name"
+        batch="$(jq -c --argjson result "$SUBAGENT_RESULT" '. + [$result]' <<<"$batch")"
+    done < <(jq -c '.[]' <<<"$tasks_json")
+
+    SUBAGENT_RESULT="$batch"
 }
 
 arg_is_in_workspace() {
@@ -213,7 +427,9 @@ while IFS= read -r line; do
                         {name:"file_write",description:"Create a brand-new text file inside the workspace.",inputSchema:{type:"object",properties:{path:{type:"string"},content:{type:"string"}},required:["path","content"]}},
                         {name:"file_append",description:"Append text to an existing workspace file.",inputSchema:{type:"object",properties:{path:{type:"string"},content:{type:"string"}},required:["path","content"]}},
                         {name:"file_replace",description:"Replace one exact text block in an existing workspace file.",inputSchema:{type:"object",properties:{path:{type:"string"},old_text:{type:"string"},new_text:{type:"string"}},required:["path","old_text","new_text"]}},
-                        {name:"sys_exec",description:"Run an allowlisted command inside the workspace.",inputSchema:{type:"object",properties:{command:{type:"string"}},required:["command"]}}
+                        {name:"sys_exec",description:"Run an allowlisted command inside the workspace.",inputSchema:{type:"object",properties:{command:{type:"string"}},required:["command"]}},
+                        {name:"spawn_subagent",description:"Spawn one bounded sub-agent for an independent subtask.",inputSchema:{type:"object",properties:{name:{type:"string"},task:{type:"string"}},required:["task"]}},
+                        {name:"spawn_subagents",description:"Spawn a small group of bounded sub-agents sequentially.",inputSchema:{type:"object",properties:{tasks:{type:"array",items:{type:"object",properties:{name:{type:"string"},task:{type:"string"}},required:["task"]}}},required:["tasks"]}}
                     ]
                 }
             }'
@@ -371,6 +587,23 @@ while IFS= read -r line; do
             else
                 send_result "$id" "ACTION DENIED BY OPERATOR."
             fi
+            ;;
+
+        spawn_subagent)
+            task="$(jq -r '.task // empty' <<<"$arguments")"
+            name="$(jq -r '.name // ""' <<<"$arguments")"
+            [[ -n "$task" ]] || {
+                send_error "$id" "spawn_subagent requires a task"
+                continue
+            }
+            spawn_subagent_task "$task" "$name"
+            send_result "$id" "$SUBAGENT_RESULT"
+            ;;
+
+        spawn_subagents)
+            tasks="$(jq -c '.tasks // []' <<<"$arguments")"
+            spawn_subagent_batch "$tasks"
+            send_result "$id" "$SUBAGENT_RESULT"
             ;;
 
         *)
