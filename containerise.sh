@@ -40,9 +40,12 @@ Options:
   --dry-run
   -h, --help
 
-The launcher only bind-mounts AGNT scripts, the workspace and session
-directory. It does not copy or mount llama.cpp, GGUF models or Ollama model storage.
-It does not pull an image unless --pull-image is explicitly supplied.
+The launcher creates a workspace container from an existing dev-tools image.
+It bind-mounts only AGNT scripts, the workspace and session directory. It does
+not copy or mount llama.cpp, GGUF models or Ollama model storage. Inference
+remains a separate service started with run_inference_container.sh.
+
+The launcher does not pull an image unless --pull-image is explicitly supplied.
 EOF
 }
 
@@ -176,39 +179,6 @@ case "$RUNTIME" in
         ;;
 esac
 
-if [[ "$RUNTIME" == "llama" || "$RUNTIME" == "ollama" ]]; then
-    inference_args=("$RUNTIME")
-    if [[ -n "$CONTAINER_RUNTIME" ]]; then
-        inference_args+=(--container-runtime "$CONTAINER_RUNTIME")
-    fi
-    if [[ -n "$CONTAINER_IMAGE" && "$CONTAINER_IMAGE" != "devcontrol/dev-tools:latest" ]]; then
-        inference_args+=(--image "$CONTAINER_IMAGE")
-    elif [[ "$RUNTIME" == "llama" && -n "${AGNT_LLAMA_IMAGE:-}" ]]; then
-        inference_args+=(--image "$AGNT_LLAMA_IMAGE")
-    elif [[ "$RUNTIME" == "ollama" && -n "${AGNT_OLLAMA_IMAGE:-}" ]]; then
-        inference_args+=(--image "$AGNT_OLLAMA_IMAGE")
-    fi
-    if [[ -n "$MODEL" ]]; then
-        inference_args+=(--model "$MODEL")
-    fi
-    if [[ "$PULL_IMAGE" == "1" ]]; then
-        inference_args+=(--pull-image)
-    fi
-    if [[ "$RECREATE" == "1" ]]; then
-        inference_args+=(--recreate)
-    fi
-    if [[ "$CHECK_ONLY" == "1" ]]; then
-        inference_args+=(--check)
-    fi
-    if [[ "$DRY_RUN" == "1" ]]; then
-        inference_args+=(--dry-run)
-    fi
-    if [[ "$SMOKE" == "1" ]]; then
-        echo "Use run_inference_container.sh --check to verify the inference endpoint."
-    fi
-    exec "$SCRIPT_DIR/run_inference_container.sh" "${inference_args[@]}"
-fi
-
 if [[ -z "$CONTAINER_RUNTIME" ]]; then
     if command -v podman >/dev/null 2>&1; then
         CONTAINER_RUNTIME="podman"
@@ -219,8 +189,12 @@ if [[ -z "$CONTAINER_RUNTIME" ]]; then
         exit 1
     fi
 elif ! command -v "$CONTAINER_RUNTIME" >/dev/null 2>&1; then
-    echo "Container runtime was not found: $CONTAINER_RUNTIME" >&2
-    exit 1
+    if [[ "$DRY_RUN" == "1" ]]; then
+        :
+    else
+        echo "Container runtime was not found: $CONTAINER_RUNTIME" >&2
+        exit 1
+    fi
 fi
 
 if [[ ! -d "$WORKSPACE" ]]; then
@@ -271,6 +245,16 @@ elif [[ "$RUNTIME" == "ollama" ]]; then
     fi
 fi
 
+if [[ "$RUNTIME" == "llama" || "$RUNTIME" == "ollama" ]]; then
+    if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
+        API_URL="${API_URL/127.0.0.1/host.containers.internal}"
+        API_URL="${API_URL/localhost/host.containers.internal}"
+    else
+        API_URL="${API_URL/127.0.0.1/host.docker.internal}"
+        API_URL="${API_URL/localhost/host.docker.internal}"
+    fi
+fi
+
 if [[ "$RUNTIME" == "openai" && -z "$API_URL" ]]; then
     echo "OpenAI-compatible runtime requires --api-url." >&2
     exit 2
@@ -316,7 +300,7 @@ if [[ "$DRY_RUN" == "1" ]]; then
     echo "+ image check: $CONTAINER_IMAGE"
     echo "+ bind: $AGNT_DIR/agent.sh:/opt/agnt/agent.sh:ro"
     echo "+ bind: $AGNT_DIR/mcp_server.sh:/opt/agnt/mcp_server.sh:ro"
-    echo "+ bind: $WORKSPACE:/workspace:rw"
+    echo "+ bind: $WORKSPACE:/workspaces/PRC:rw"
     echo "+ bind: $SESSIONS_DIR:/opt/agnt/sessions:rw"
     echo "+ environment: AGNT_RUNTIME=$RUNTIME AGNT_API_URL=$API_URL"
     exit 0
@@ -373,26 +357,31 @@ else
         bind_args+=(
             -v "$AGNT_DIR/agent.sh:/opt/agnt/agent.sh:ro,Z"
             -v "$AGNT_DIR/mcp_server.sh:/opt/agnt/mcp_server.sh:ro,Z"
-            -v "$WORKSPACE:/workspace:rw,Z"
+            -v "$WORKSPACE:/workspaces/PRC:rw,Z"
             -v "$SESSIONS_DIR:/opt/agnt/sessions:rw,Z"
+            -v "dev-tools-agnt--vscode-server:/home/dev-tools/.vscode-server:rw,Z"
+            -v "dev-tools-agnt--cache:/home/dev-tools/.cache:rw,Z"
         )
     else
         bind_args+=(
             -v "$AGNT_DIR/agent.sh:/opt/agnt/agent.sh:ro"
             -v "$AGNT_DIR/mcp_server.sh:/opt/agnt/mcp_server.sh:ro"
-            -v "$WORKSPACE:/workspace:rw"
+            -v "$WORKSPACE:/workspaces/PRC:rw"
             -v "$SESSIONS_DIR:/opt/agnt/sessions:rw"
+            -v "dev-tools-agnt--vscode-server:/home/dev-tools/.vscode-server:rw"
+            -v "dev-tools-agnt--cache:/home/dev-tools/.cache:rw"
         )
     fi
 
     "$CONTAINER_RUNTIME" run -d \
         --name "$CONTAINER_NAME" \
         --init \
+        --hostname "$CONTAINER_NAME" \
         "${local_args[@]}" \
         "${bind_args[@]}" \
         --env AGNT_DIR=/opt/agnt \
         --env AGNT_MCP_SERVER=/opt/agnt/mcp_server.sh \
-        --env AGNT_WORKSPACE=/workspace \
+        --env AGNT_WORKSPACE=/workspaces/PRC \
         --env AGNT_SESSIONS_DIR=/opt/agnt/sessions \
         --env AGNT_APPROVAL_MODE=ask \
         --env AGNT_ALLOW_SUBAGENTS=1 \
@@ -431,7 +420,7 @@ if [[ "$SMOKE" == "1" ]]; then
             "$CONTAINER_NAME" \
             /opt/agnt/agent.sh \
             --session container-smoke \
-            --workspace /workspace \
+            --workspace /workspaces/PRC \
             --result-only \
             "Reply exactly: CONTAINER_OK"
     fi
