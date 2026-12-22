@@ -14,6 +14,12 @@ MAX_ITERATIONS="${AGNT_MAX_ITERATIONS:-15}"
 CONTEXT_MESSAGES="${AGNT_CONTEXT_MESSAGES:-80}"
 API_TIMEOUT="${AGNT_API_TIMEOUT:-3600}"
 MODEL_NAME="${AGNT_MODEL_NAME:-}"
+RESULT_ONLY="${AGNT_RESULT_ONLY:-0}"
+SUBAGENT_DEPTH="${AGNT_SUBAGENT_DEPTH:-0}"
+MAX_SUBAGENT_DEPTH="${AGNT_MAX_SUBAGENT_DEPTH:-2}"
+PARENT_SESSION_ID="${AGNT_PARENT_SESSION_ID:-}"
+PARENT_SESSION_DIR="${AGNT_SUBAGENT_PARENT_DIR:-}"
+EXEC_TIMEOUT="${AGNT_MCP_EXEC_TIMEOUT:-30}"
 
 usage() {
     cat <<EOF
@@ -26,6 +32,7 @@ Options:
   -w, --workspace PATH  Use PATH as the MCP workspace
   --resume ID       Resume a persistent session
   --clear           Start the selected session with no retained context
+  --result-only     Print only the final sub-agent answer
   -h, --help        Show this help
 
 Environment:
@@ -40,6 +47,16 @@ Environment:
   AGNT_CONTEXT_MESSAGES Maximum messages kept in active context
   AGNT_API_TIMEOUT      curl timeout in seconds
   AGNT_MODEL_NAME       Optional model field sent to the endpoint
+  AGNT_SUBAGENT_DEPTH   Current delegation depth
+  AGNT_MAX_SUBAGENT_DEPTH  Maximum sub-agent delegation depth
+  AGNT_MAX_SUBAGENTS    Maximum sub-agents per parent session
+  AGNT_SUBAGENT_MAX_ITERATIONS  Maximum iterations for each sub-agent
+  AGNT_SUBAGENT_TIMEOUT Maximum sub-agent wall-clock seconds
+  AGNT_SUBAGENT_MAX_OUTPUT  Maximum sub-agent result characters
+  AGNT_SUBAGENT_CONTEXT_MESSAGES  Maximum messages kept by each sub-agent
+  AGNT_MAX_SUBAGENT_BATCH  Maximum tasks in one batch
+  AGNT_ALLOW_SUBAGENTS  Set 0 to disable sub-agent spawning
+  AGNT_RESULT_ONLY      Print only the final sub-agent answer
 
 No API key or BYOK configuration is required.
 EOF
@@ -70,6 +87,10 @@ while [[ $# -gt 0 ]]; do
             CLEAR_SESSION=1
             shift
             ;;
+        --result-only)
+            RESULT_ONLY=1
+            shift
+            ;;
         -h | --help)
             usage
             exit 0
@@ -92,7 +113,11 @@ if [[ ! -d "$WORKSPACE" ]]; then
 fi
 WORKSPACE="$(cd -- "$WORKSPACE" && pwd -P)"
 
-SESSION_DIR="$SESSIONS_DIR/$SESSION_ID"
+if [[ -n "$PARENT_SESSION_DIR" ]]; then
+    SESSION_DIR="$PARENT_SESSION_DIR/subagents/$SESSION_ID"
+else
+    SESSION_DIR="$SESSIONS_DIR/$SESSION_ID"
+fi
 MESSAGES_FILE="$SESSION_DIR/messages.json"
 TRANSCRIPT_FILE="$SESSION_DIR/transcript.jsonl"
 STATE_FILE="$SESSION_DIR/state.json"
@@ -107,6 +132,8 @@ Available tools:
 4. file_append: {\"tool\":\"file_append\",\"arguments\":{\"path\":\"relative/file.ext\",\"content\":\"...\"}}
 5. file_replace: {\"tool\":\"file_replace\",\"arguments\":{\"path\":\"relative/file.ext\",\"old_text\":\"exact text\",\"new_text\":\"replacement\"}}
 6. sys_exec: {\"tool\":\"sys_exec\",\"arguments\":{\"command\":\"git status --short\"}}
+7. spawn_subagent: {\"tool\":\"spawn_subagent\",\"arguments\":{\"name\":\"focused-task\",\"task\":\"Inspect one bounded subtask and return a verified summary.\"}}
+8. spawn_subagents: {\"tool\":\"spawn_subagents\",\"arguments\":{\"tasks\":[{\"name\":\"review-code\",\"task\":\"Review one area and report findings.\"}]}}
 
 Mandatory workflow:
 - Work continuously until the task is complete or blocked.
@@ -115,6 +142,9 @@ Mandatory workflow:
 - Use file_replace only for an exact existing text block.
 - Verify edited files after changing them.
 - Keep shell commands inside the selected workspace.
+- Delegate independent, bounded subtasks to subagents instead of repeatedly expanding one context.
+- Do not spawn subagents for trivial steps or merely to duplicate the same context.
+- Synthesise subagent findings and verify their claims before reporting completion.
 - When blocked by approval or missing information, stop and explain the blocker.
 - Do not claim a test or runtime action that was not performed."
 
@@ -166,6 +196,45 @@ TOOLS="$(jq -nc '[
             description:"Run an allowlisted command inside the selected workspace.",
             parameters:{type:"object",properties:{command:{type:"string"}},required:["command"]}
         }
+    },
+    {
+        type:"function",
+        function:{
+            name:"spawn_subagent",
+            description:"Spawn one bounded sub-agent session for an independent subtask.",
+            parameters:{
+                type:"object",
+                properties:{
+                    name:{type:"string",description:"Short stable sub-agent name."},
+                    task:{type:"string",description:"Self-contained task, scope and expected result."}
+                },
+                required:["task"]
+            }
+        }
+    },
+    {
+        type:"function",
+        function:{
+            name:"spawn_subagents",
+            description:"Spawn a small bounded group of sub-agents sequentially for independent subtasks.",
+            parameters:{
+                type:"object",
+                properties:{
+                    tasks:{
+                        type:"array",
+                        items:{
+                            type:"object",
+                            properties:{
+                                name:{type:"string",description:"Short stable sub-agent name."},
+                                task:{type:"string",description:"Self-contained task, scope and expected result."}
+                            },
+                            required:["task"]
+                        }
+                    }
+                },
+                required:["tasks"]
+            }
+        }
     }
 ]')"
 
@@ -202,8 +271,10 @@ save_state() {
         --arg session "$SESSION_ID" \
         --arg workspace "$WORKSPACE" \
         --arg updated "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        --arg parent "${PARENT_SESSION_ID:-}" \
+        --argjson subagent_depth "$SUBAGENT_DEPTH" \
         --argjson messages "$(jq 'length' <<<"$MESSAGES")" \
-        '{session:$session,workspace:$workspace,updated_at:$updated,message_count:$messages}' \
+        '{session:$session,workspace:$workspace,updated_at:$updated,message_count:$messages,parent_session:(if $parent == "" then null else $parent end),subagent_depth:$subagent_depth}' \
         >"$STATE_FILE"
 }
 
@@ -235,6 +306,23 @@ coproc MCP { env \
     AGNT_WORKSPACE="$WORKSPACE" \
     AGNT_APPROVAL_MODE="$APPROVAL_MODE" \
     AGNT_DIR="$AGNT_DIR" \
+    AGNT_SESSIONS_DIR="$SESSIONS_DIR" \
+    AGNT_SESSION_ID="$SESSION_ID" \
+    AGNT_SESSION_DIR="$SESSION_DIR" \
+    AGNT_SUBAGENT_REGISTRY="$SESSION_DIR/subagents.jsonl" \
+    AGNT_SUBAGENT_DEPTH="$SUBAGENT_DEPTH" \
+    AGNT_MAX_SUBAGENT_DEPTH="${AGNT_MAX_SUBAGENT_DEPTH:-2}" \
+    AGNT_MAX_SUBAGENTS="${AGNT_MAX_SUBAGENTS:-3}" \
+    AGNT_SUBAGENT_MAX_ITERATIONS="${AGNT_SUBAGENT_MAX_ITERATIONS:-10}" \
+    AGNT_SUBAGENT_CONTEXT_MESSAGES="${AGNT_SUBAGENT_CONTEXT_MESSAGES:-40}" \
+    AGNT_SUBAGENT_TIMEOUT="${AGNT_SUBAGENT_TIMEOUT:-900}" \
+    AGNT_SUBAGENT_MAX_OUTPUT="${AGNT_SUBAGENT_MAX_OUTPUT:-16384}" \
+    AGNT_MAX_SUBAGENT_BATCH="${AGNT_MAX_SUBAGENT_BATCH:-3}" \
+    AGNT_ALLOW_SUBAGENTS="${AGNT_ALLOW_SUBAGENTS:-1}" \
+    AGNT_MODEL_NAME="$MODEL_NAME" \
+    AGNT_API_URL="$LOCAL_LLM_API" \
+    AGNT_MCP_ALLOW_EXEC="${AGNT_MCP_ALLOW_EXEC:-0}" \
+    AGNT_MCP_EXEC_TIMEOUT="$EXEC_TIMEOUT" \
     "$MCP_SERVER"; }
 
 cleanup() {
@@ -283,7 +371,9 @@ process_turn() {
     local iteration=0
     while [[ "$iteration" -lt "$MAX_ITERATIONS" ]]; do
         ((iteration += 1))
-        echo -e "\n\033[1;30mThinking (step $iteration/$MAX_ITERATIONS)...\033[0m"
+        if [[ "$RESULT_ONLY" == "0" ]]; then
+            echo -e "\n\033[1;30mThinking (step $iteration/$MAX_ITERATIONS)...\033[0m"
+        fi
 
         trim_context
 
@@ -362,7 +452,9 @@ process_turn() {
         fi
 
         if [[ -n "$tool_name" ]]; then
-            echo -e "\033[1;36m[Tool Call]\033[0m $tool_name"
+            if [[ "$RESULT_ONLY" == "0" ]]; then
+                echo -e "\033[1;36m[Tool Call]\033[0m $tool_name"
+            fi
             ((MCP_REQUEST_ID += 1))
             MCP_CALL="$(jq -nc \
                 --argjson id "$MCP_REQUEST_ID" \
@@ -377,7 +469,9 @@ process_turn() {
                 TOOL_RESULT="$(jq -r '.result.content[0].text // "MCP tool returned no text"' <<<"$MCP_RESPONSE")"
             fi
 
-            echo -e "\033[1;32m[Observation]\033[0m ${TOOL_RESULT:0:240}"
+            if [[ "$RESULT_ONLY" == "0" ]]; then
+                echo -e "\033[1;32m[Observation]\033[0m ${TOOL_RESULT:0:240}"
+            fi
             append_transcript "tool_call" "$tool_name"
             append_transcript "observation" "$TOOL_RESULT"
 
@@ -423,7 +517,11 @@ process_turn() {
             break
         fi
 
-        echo -e "\n\033[1;35m[Agent]\033[0m:\n$ai_out"
+        if [[ "$RESULT_ONLY" == "1" ]]; then
+            printf '%s\n' "$ai_out"
+        else
+            echo -e "\n\033[1;35m[Agent]\033[0m:\n$ai_out"
+        fi
         MESSAGES="$(jq -c --arg ai "$ai_out" '
             . + [{"role":"assistant","content":$ai}]
         ' <<<"$MESSAGES")"
@@ -433,7 +531,11 @@ process_turn() {
     done
 
     if [[ "$iteration" -ge "$MAX_ITERATIONS" ]]; then
-        echo -e "\n\033[1;33m[Warning]\033[0m Reached maximum tool iterations ($MAX_ITERATIONS)."
+        if [[ "$RESULT_ONLY" == "1" ]]; then
+            echo "Sub-agent reached maximum tool iterations ($MAX_ITERATIONS)." >&2
+        else
+            echo -e "\n\033[1;33m[Warning]\033[0m Reached maximum tool iterations ($MAX_ITERATIONS)."
+        fi
         append_transcript "warning" "Reached maximum tool iterations"
     fi
 }
@@ -443,9 +545,11 @@ if [[ ${#POSITIONAL[@]} -gt 0 ]]; then
     PROMPT="${PROMPT% }"
     process_turn "$PROMPT"
 else
-    echo -e "\033[1;34mInteractive AGNT session:\033[0m $SESSION_ID"
-    echo "Workspace: $WORKSPACE"
-    echo "Commands: exit, quit, /clear, /session"
+    if [[ "$RESULT_ONLY" == "0" ]]; then
+        echo -e "\033[1;34mInteractive AGNT session:\033[0m $SESSION_ID"
+        echo "Workspace: $WORKSPACE"
+        echo "Commands: exit, quit, /clear, /session"
+    fi
 
     while true; do
         echo -ne "\n\033[1;33mYou > \033[0m"
