@@ -26,6 +26,26 @@ Container Ollama endpoint: http://host.containers.internal:11434
 
 llama.cpp and Ollama both serve OpenAI-compatible chat-completions endpoints. Agent iteration happens in `agent.sh`; an inference endpoint has no agent loop of its own. MCP tools and file operations are handled by `mcp_server.sh`.
 
+## Containerised inference runner
+
+AGNT treats the inference server as the service container. The workspace/dev-tools container is separate:
+
+```text
+Host
+├── Podman or Docker
+├── agnt-llama or agnt-ollama
+├── AGNT/models mounted read-only
+├── AGNT/cache mounted for persistent inference cache
+└── host port 9931 or 11434
+
+Workspace container
+├── AGNT agent scripts
+├── workspace bind mount
+└── host inference endpoint
+```
+
+The old `agnt-dev-tools` container is not the inference runner. Remove it with the cleanup script if it was created by an earlier container smoke test.
+
 ## Easy setup
 
 Run the installer without model downloads or forced container pulls:
@@ -34,11 +54,7 @@ Run the installer without model downloads or forced container pulls:
 ./install.sh --interactive
 ```
 
-It offers host, container and combined setup. Container setup prefers a local Podman or Docker `devcontrol/dev-tools:latest` image and only mounts the AGNT scripts, workspace and session directory. It never mounts llama.cpp or model storage into the container.
-
-The preferred image reference is the dev-control
-[dev-tools Dockerfile](https://github.com/XAOSTECH/dev-control/blob/main/config/containers/dev-tools.Dockerfile).
-Use an image already built by dev-control when available. The setup scripts do not build or pull that image automatically.
+It offers host, container and combined setup. Container setup starts a dedicated llama.cpp or Ollama service container. Container setup mounts GGUF or Ollama model storage and cache storage, but no llama.cpp source checkout.
 
 Prepare llama.cpp on the host and repair missing build tools:
 
@@ -62,12 +78,12 @@ Configure an already-running OpenAI-compatible endpoint without provider credent
     --api-url http://127.0.0.1:1234/v1/chat/completions
 ```
 
-Prefer an existing local container image:
+Create the containerised llama.cpp runner with an explicitly requested image:
 
 ```bash
 ./install.sh --runtime llama --mode container \
     --container-runtime podman \
-    --container-image devcontrol/dev-tools:latest \
+    --pull-image --recreate-container \
     --container-smoke
 ```
 
@@ -76,7 +92,7 @@ Use Docker instead of Podman when Docker is the available local engine:
 ```bash
 ./install.sh --runtime llama --mode container \
     --container-runtime docker \
-    --container-image devcontrol/dev-tools:latest
+    --pull-image --recreate-container
 ```
 
 The installer saves local configuration in `config.env` and `~/.config/agnt/config.env`. Neither file is a credential store. Model GGUF files and Ollama model downloads remain operator-controlled.
@@ -91,82 +107,127 @@ Use `--check` or `--dry-run` before changing an unfamiliar host:
 Pulling a container image is explicit:
 
 ```bash
-./containerise.sh --pull-image --recreate
+./run_inference_container.sh llama --pull-image --recreate
 ```
+
+## NVIDIA container preparation
+
+The host NVIDIA driver is already enough for `nvidia-smi`. Container GPU access also needs NVIDIA Container Toolkit and, for Podman, a CDI specification.
+
+On Ubuntu or Debian:
+
+```bash
+sudo apt-get update
+sudo apt-get install -y nvidia-container-toolkit
+
+sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml
+nvidia-ctk cdi list
+```
+
+For Docker, configure Docker's NVIDIA runtime and restart Docker:
+
+```bash
+sudo nvidia-ctk runtime configure --runtime=docker
+sudo systemctl restart docker
+docker info --format '{{json .Runtimes}}'
+```
+
+For Podman, verify that rootless CDI GPU access works:
+
+```bash
+podman run --rm --device=nvidia.com/gpu=all \
+    docker.io/nvidia/cuda:12.8.1-base-ubuntu24.04 \
+    nvidia-smi
+```
+
+The CUDA test container is optional and may download an image. The AGNT runner script refuses GPU container startup when `nvidia-smi`, the NVIDIA runtime or the CDI entry is unavailable.
+
+## Clean up the earlier runner
+
+The earlier `agnt-dev-tools` container was a workspace smoke container and did not run llama.cpp. Inspect it before removal:
+
+```bash
+podman ps -a --filter name=agnt
+./cleanup.sh --dry-run
+./cleanup.sh --remove-agent-container --remove-inference-containers
+```
+
+Docker users can select Docker explicitly:
+
+```bash
+./cleanup.sh --container-runtime docker \
+    --remove-agent-container --remove-inference-containers
+```
+
+If a host llama.cpp process was started manually, find the listener instead of killing a process name:
+
+```bash
+ss -ltnp 'sport = :9931'
+```
+
+Stop only the exact PID shown for that server, after confirming it belongs to AGNT:
+
+```bash
+kill <PID>
+```
+
+After containerised inference is working, the old host build can be removed optionally:
+
+```bash
+./cleanup.sh --remove-host-build
+./cleanup.sh --remove-host-source
+```
+
+The cleanup script never removes model GGUF files or session directories. `--remove-host-source` removes only a verified AGNT/llama.cpp Git checkout.
 
 ## Host setup
 
-The host checkout is expected to contain:
+The host keeps manually downloaded GGUF files in `models/`. The inference container mounts that directory read-only.
 
-- `llama.cpp/build/bin/llama-server`
-- a GGUF file in `models/`
-- the AGNT scripts in the checkout root
+Use `mcp-setup.sh --check` to recognise the host runtime and container image. It does not clone AGNT, clone llama.cpp or download models.
 
-Use `mcp-setup.sh --check` to recognise the host runtime. It does not clone AGNT, clone llama.cpp or download models.
+Optional host llama.cpp source is not required for containerised inference. It can be removed after the container runner is verified.
 
-For a fresh llama.cpp host checkout, clone and build it outside a development container, using a CUDA build for NVIDIA hardware:
+## Start the containerised llama.cpp server
+
+The default container listens on host port `9931` and uses a 32K context, quantised K/V cache, Flash Attention and persistent prompt caches.
 
 ```bash
-git clone https://github.com/ggml-org/llama.cpp llama.cpp
-cd llama.cpp
-cmake -B build -DGGML_CUDA=ON
-cmake --build build --config Release -t llama-server -j
+AGNT_MODEL=Ministral-8B-Instruct-2410-Q5_K_M.gguf \
+./run_inference_container.sh llama --pull-image --recreate
 ```
 
-Put manually downloaded GGUF files in `models/`. The runner uses `AGNT_MODEL` or the first GGUF in the directory when no model is specified.
-
-## Start the host server
-
-The default model server listens on `0.0.0.0:9931` and uses a 32K context, quantised K/V cache, Flash Attention and persistent prompt caches.
+If the container image is already available, omit `--pull-image`:
 
 ```bash
-./run.sh
-```
-
-For an NVIDIA CUDA host:
-
-```bash
-./run_cuda.sh
+AGNT_MODEL=Ministral-8B-Instruct-2410-Q5_K_M.gguf \
+./run_inference_container.sh llama --recreate
 ```
 
 Useful environment overrides:
 
 - `AGNT_MODEL=Ministral-8B-Instruct-2410-Q5_K_M.gguf`
-- `AGNT_HOST=127.0.0.1`
+- `AGNT_LLAMA_IMAGE=ghcr.io/ggml-org/llama.cpp:server-cuda`
+- `AGNT_CONTAINER_RUNTIME=podman`
 - `AGNT_PORT=9931`
 - `AGNT_CTX_SIZE=32768`
 - `AGNT_PARALLEL=1`
 - `AGNT_N_GPU_LAYERS=99`
-- `AGNT_LLAMA_SERVER=/absolute/path/to/llama-server`
 
-One model can be selected directly:
-
-```bash
-./run_cuda.sh --model models/Qwen2.5-Coder-7B-Instruct-Q5_K_M.gguf
-```
-
-Multiple manually downloaded GGUF files can be served through llama.cpp router mode:
-
-```bash
-./run_cuda.sh --router
-```
-
-llama.cpp is responsible for downloads through `-hf` or Hugging Face flags only when the operator explicitly supplies them. AGNT does not contain credentials or automated download steps.
+The compatibility wrappers `run.sh` and `run_cuda.sh` now start the container runner rather than executing a host llama.cpp binary.
 
 ## Ollama alternative
 
-Ollama is a redundant host runtime and does not depend on a llama.cpp checkout. It provides a separate model manager and an OpenAI-compatible endpoint at port `11434`.
-
-Use `mcp-setup.sh --print-env` to inspect detected runtimes. Use `run_ollama.sh --check` to verify the host binary and print the endpoint without starting Ollama.
+Ollama is a redundant inference runtime and does not depend on a llama.cpp checkout. It runs in `agnt-ollama` and provides an OpenAI-compatible endpoint on host port `11434`.
 
 ```bash
-./run_ollama.sh
+./run_inference_container.sh ollama --pull-image --recreate
 ```
 
-Or select it through the runtime chooser:
+The compatibility wrapper `run_ollama.sh` also starts the container runner:
 
 ```bash
-./run_runtime.sh ollama
+./run_ollama.sh --recreate
 ```
 
 The Ollama runner:
@@ -176,7 +237,7 @@ The Ollama runner:
 - sets a 32K context by default;
 - keeps a model resident with `OLLAMA_KEEP_ALIVE=-1`;
 - enables a local warm conversation-cache policy;
-- places persistent KV cache state under `cache/ollama-kv`.
+- places persistent KV cache state under `cache/ollama`.
 
 It does not install Ollama, pull models or add credentials. Ollama model management remains an operator-controlled host task.
 
@@ -290,27 +351,23 @@ curl -fsS http://127.0.0.1:9931/health
 curl -fsS http://127.0.0.1:11434/api/tags
 ```
 
-Check an existing dev-tools container:
+Check the dedicated inference containers:
 
 ```bash
-./containerise.sh --check
-./containerise.sh --runtime llama --smoke
-./containerise.sh --runtime ollama --smoke
+./run_inference_container.sh llama --check
+./run_inference_container.sh ollama --check
+podman ps --filter name=agnt-
 ```
 
-Run a keyless endpoint turn inside the container:
+Run a keyless endpoint turn from an existing workspace or VS Code devcontainer:
 
 ```bash
-podman exec \
-    --env AGNT_API_URL=http://host.containers.internal:9931/v1/chat/completions \
-    --env AGNT_APPROVAL_MODE=deny \
-    --env AGNT_ALLOW_SUBAGENTS=0 \
-    agnt-dev-tools \
-    /opt/agnt/agent.sh \
+AGNT_API_URL=http://host.containers.internal:9931/v1/chat/completions \
+AGNT_APPROVAL_MODE=deny \
+AGNT_ALLOW_SUBAGENTS=0 \
+./agent.sh \
     --session container-smoke \
-    --workspace /workspace \
+    --workspace /workspaces/AGNT \
     --result-only \
     "Reply exactly: CONTAINER_OK"
 ```
-
-For Docker, replace `podman exec` with `docker exec`.
