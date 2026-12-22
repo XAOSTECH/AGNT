@@ -76,10 +76,10 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-if [[ "$REMOVE_AGENT_CONTAINER" == "0" &&
-    "$REMOVE_INFERENCE_CONTAINERS" == "0" &&
-    "$REMOVE_HOST_BUILD" == "0" &&
-    "$REMOVE_HOST_SOURCE" == "0" ]]; then
+if [[ "$REMOVE_AGENT_CONTAINER" == "0"
+    && "$REMOVE_INFERENCE_CONTAINERS" == "0"
+    && "$REMOVE_HOST_BUILD" == "0"
+    && "$REMOVE_HOST_SOURCE" == "0" ]]; then
     REMOVE_AGENT_CONTAINER=1
     REMOVE_INFERENCE_CONTAINERS=1
 fi
