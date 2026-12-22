@@ -1,6 +1,6 @@
 # AGNT
 
-AGNT is a host-managed local coding-agent runner. It keeps inference, model files, prompt caches and the llama.cpp checkout on the host.
+AGNT is a host-managed local coding-agent runner. It keeps inference, model files, prompt caches and the selected runtime on the host.
 
 It does not use BYOK, cloud API keys or model-provider credentials. A Hugging Face key is not required for manually downloaded GGUF files.
 
@@ -8,10 +8,9 @@ It does not use BYOK, cloud API keys or model-provider credentials. A Hugging Fa
 
 ```text
 Host
-├── llama.cpp build
-├── models/*.gguf
-├── cache/prompt
-├── cache/slots
+├── llama.cpp build or Ollama installation
+├── llama.cpp GGUF files or Ollama model store
+├── cache/runtime
 └── sessions/<session-id>
 
 Development container
@@ -19,11 +18,13 @@ Development container
 ├── /opt/agnt/mcp_server.sh - read-only host mount
 └── /workspaces/AGNT - workspace bind mount
 
-Host llama-server:9931
-Container endpoint: http://host.containers.internal:9931
+llama.cpp endpoint: http://127.0.0.1:9931
+Ollama endpoint: http://127.0.0.1:11434
+Container llama.cpp endpoint: http://host.containers.internal:9931
+Container Ollama endpoint: http://host.containers.internal:11434
 ```
 
-llama.cpp serves an OpenAI-compatible chat-completions endpoint. Agent iteration happens in `agent.sh`; the endpoint has no agent loop of its own. MCP tools and file operations are handled by `mcp_server.sh`.
+llama.cpp and Ollama both serve OpenAI-compatible chat-completions endpoints. Agent iteration happens in `agent.sh`; an inference endpoint has no agent loop of its own. MCP tools and file operations are handled by `mcp_server.sh`.
 
 ## Host setup
 
@@ -84,6 +85,44 @@ Multiple manually downloaded GGUF files can be served through llama.cpp router m
 
 llama.cpp is responsible for downloads through `-hf` or Hugging Face flags only when the operator explicitly supplies them. AGNT does not contain credentials or automated download steps.
 
+## Ollama alternative
+
+Ollama is a redundant host runtime and does not depend on a llama.cpp checkout. It provides a separate model manager and an OpenAI-compatible endpoint at port `11434`.
+
+Use `mcp-setup.sh --print-env` to inspect detected runtimes. Use `run_ollama.sh --check` to verify the host binary and print the endpoint without starting Ollama.
+
+```bash
+./run_ollama.sh
+```
+
+Or select it through the runtime chooser:
+
+```bash
+./run_runtime.sh ollama
+```
+
+The Ollama runner:
+
+- defaults to `0.0.0.0:11434`;
+- disables Ollama cloud features;
+- sets a 32K context by default;
+- keeps a model resident with `OLLAMA_KEEP_ALIVE=-1`;
+- enables a local warm conversation-cache policy;
+- places persistent KV cache state under `cache/ollama-kv`.
+
+It does not install Ollama, pull models or add credentials. Ollama model management remains an operator-controlled host task.
+
+Select Ollama from the agent with:
+
+```bash
+AGNT_RUNTIME=ollama \
+AGNT_API_URL=http://127.0.0.1:11434/v1/chat/completions \
+AGNT_MODEL_NAME=qwen3.5:4b \
+./agent.sh --workspace /path/to/project --session project "Implement the next task."
+```
+
+For another OpenAI-compatible local runtime, set `AGNT_RUNTIME=openai` and `AGNT_API_URL` to that runtime's chat-completions endpoint. The agent does not require a provider key for a local endpoint.
+
 ## Run the agent
 
 Run the agent on the host or from a container that can reach `host.containers.internal:9931`.
@@ -91,6 +130,8 @@ Run the agent on the host or from a container that can reach `host.containers.in
 ```bash
 ./agent.sh --workspace /workspaces/AGNT --session AGNT "Improve the local agent."
 ```
+
+The llama endpoint is the default. Set `AGNT_API_URL` explicitly to switch the endpoint, for example to `http://host.containers.internal:11434/v1/chat/completions` for Ollama.
 
 Host one-shot use:
 
@@ -130,7 +171,7 @@ Devcontainer configurations should mount only these host files:
 - `AGNT/agent.sh`
 - `AGNT/mcp_server.sh`
 
-They should not mount llama.cpp source, GGUF models or model caches into container images or container filesystems. The container calls the host server through `host.containers.internal:9931`.
+They should not mount llama.cpp source, GGUF files, Ollama model storage or runtime caches into container images or container filesystems. The container calls the selected host server through `host.containers.internal:9931` or `host.containers.internal:11434`.
 
 VS Code integration is optional. The same reusable runner can operate outside VS Code, so Copilot BYOK or provider configuration is not part of AGNT.
 
