@@ -1,114 +1,390 @@
 #!/usr/bin/env bash
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" &>/dev/null && pwd)"
-LLAMA_API="${LLAMA_API_URL:-http://127.0.0.1:9931/v1/chat/completions}"
-MCP_SERVER="${SCRIPT_DIR}/mcp_server.sh"
+set -euo pipefail
 
-coproc MCP { "${MCP_SERVER}"; }
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+AGNT_DIR="${AGNT_DIR:-$SCRIPT_DIR}"
+LLAMA_API="${LLAMA_API_URL:-http://127.0.0.1:9931/v1/chat/completions}"
+MCP_SERVER="${AGNT_MCP_SERVER:-$SCRIPT_DIR/mcp_server.sh}"
+SESSIONS_DIR="${AGNT_SESSIONS_DIR:-$AGNT_DIR/sessions}"
+SESSION_ID="${AGNT_SESSION_ID:-default}"
+WORKSPACE="${AGNT_WORKSPACE:-$PWD}"
+APPROVAL_MODE="${AGNT_APPROVAL_MODE:-ask}"
+MAX_ITERATIONS="${AGNT_MAX_ITERATIONS:-15}"
+CONTEXT_MESSAGES="${AGNT_CONTEXT_MESSAGES:-80}"
+API_TIMEOUT="${AGNT_API_TIMEOUT:-3600}"
+MODEL_NAME="${AGNT_MODEL_NAME:-}"
+
+usage() {
+    cat <<EOF
+Usage: agent.sh [options] [prompt]
+
+Run the reusable host AGNT loop against an OpenAI-compatible local endpoint.
+
+Options:
+  -s, --session ID  Use a persistent session ID
+  -w, --workspace PATH  Use PATH as the MCP workspace
+  --resume ID       Resume a persistent session
+  --clear           Start the selected session with no retained context
+  -h, --help        Show this help
+
+Environment:
+  LLAMA_API_URL         OpenAI-compatible chat endpoint
+  AGNT_SESSION_ID       Default session ID
+  AGNT_SESSIONS_DIR     Persistent session directory
+  AGNT_WORKSPACE        MCP workspace boundary
+  AGNT_APPROVAL_MODE    ask, allow or deny
+  AGNT_MAX_ITERATIONS   Maximum tool turns per prompt
+  AGNT_CONTEXT_MESSAGES Maximum messages kept in active context
+  AGNT_API_TIMEOUT      curl timeout in seconds
+  AGNT_MODEL_NAME       Optional model field sent to the endpoint
+
+No API key or BYOK configuration is required.
+EOF
+}
+
+CLEAR_SESSION=0
+POSITIONAL=()
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -s|--session|--resume)
+            [[ $# -ge 2 ]] || {
+                echo "agent.sh: $1 requires a session ID" >&2
+                exit 2
+            }
+            SESSION_ID="$2"
+            shift 2
+            ;;
+        -w|--workspace)
+            [[ $# -ge 2 ]] || {
+                echo "agent.sh: $1 requires a workspace path" >&2
+                exit 2
+            }
+            WORKSPACE="$2"
+            shift 2
+            ;;
+        --clear)
+            CLEAR_SESSION=1
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            POSITIONAL+=("$1")
+            shift
+            ;;
+    esac
+done
+
+if [[ ! "$SESSION_ID" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    echo "agent.sh: invalid session ID: $SESSION_ID" >&2
+    exit 2
+fi
+
+if [[ ! -d "$WORKSPACE" ]]; then
+    echo "agent.sh: workspace not found: $WORKSPACE" >&2
+    exit 2
+fi
+WORKSPACE="$(cd -- "$WORKSPACE" && pwd -P)"
+
+SESSION_DIR="$SESSIONS_DIR/$SESSION_ID"
+MESSAGES_FILE="$SESSION_DIR/messages.json"
+TRANSCRIPT_FILE="$SESSION_DIR/transcript.jsonl"
+STATE_FILE="$SESSION_DIR/state.json"
+
+SYSTEM_PROMPT="You are a meticulous senior software engineer and technical writer working inside a project workspace.
+To call a tool, respond only with one raw JSON object. Do not use markdown fences or commentary.
+
+Available tools:
+1. list_dir: {\"tool\":\"list_dir\",\"arguments\":{\"path\":\".\"}}
+2. file_read: {\"tool\":\"file_read\",\"arguments\":{\"path\":\"relative/file.ext\"}}
+3. file_write: {\"tool\":\"file_write\",\"arguments\":{\"path\":\"relative/new-file.ext\",\"content\":\"...\"}}
+4. file_append: {\"tool\":\"file_append\",\"arguments\":{\"path\":\"relative/file.ext\",\"content\":\"...\"}}
+5. file_replace: {\"tool\":\"file_replace\",\"arguments\":{\"path\":\"relative/file.ext\",\"old_text\":\"exact text\",\"new_text\":\"replacement\"}}
+6. sys_exec: {\"tool\":\"sys_exec\",\"arguments\":{\"command\":\"git status --short\"}}
+
+Mandatory workflow:
+- Work continuously until the task is complete or blocked.
+- Inspect files before editing them.
+- Never use file_write on an existing file.
+- Use file_replace only for an exact existing text block.
+- Verify edited files after changing them.
+- Keep shell commands inside the selected workspace.
+- When blocked by approval or missing information, stop and explain the blocker.
+- Do not claim a test or runtime action that was not performed."
+
+mkdir -p -- "$SESSION_DIR"
+
+if [[ "$CLEAR_SESSION" == "1" ]]; then
+    rm -f -- "$MESSAGES_FILE" "$STATE_FILE"
+    if [[ -f "$TRANSCRIPT_FILE" ]]; then
+        archive="$SESSION_DIR/transcript-$(date -u +%Y%m%dT%H%M%SZ).jsonl"
+        mv -- "$TRANSCRIPT_FILE" "$archive"
+    fi
+fi
+
+if [[ -f "$MESSAGES_FILE" ]] && jq -e 'type == "array"' "$MESSAGES_FILE" >/dev/null 2>&1; then
+    MESSAGES="$(jq -c --arg sys "$SYSTEM_PROMPT" '
+        if length == 0 then [{"role":"system","content":$sys}]
+        elif .[0].role != "system" then [{"role":"system","content":$sys}] + .
+        else .[0] = {"role":"system","content":$sys} | .
+        end
+    ' "$MESSAGES_FILE")"
+else
+    MESSAGES="$(jq -nc --arg sys "$SYSTEM_PROMPT" '[{"role":"system","content":$sys}]')"
+fi
+
+if [[ ! -f "$TRANSCRIPT_FILE" ]]; then
+    : >"$TRANSCRIPT_FILE"
+fi
+
+save_state() {
+    jq -c . >"$MESSAGES_FILE.tmp" <<<"$MESSAGES"
+    mv -- "$MESSAGES_FILE.tmp" "$MESSAGES_FILE"
+
+    jq -nc \
+        --arg session "$SESSION_ID" \
+        --arg workspace "$WORKSPACE" \
+        --arg updated "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        --argjson messages "$(jq 'length' <<<"$MESSAGES")" \
+        '{session:$session,workspace:$workspace,updated_at:$updated,message_count:$messages}' \
+        >"$STATE_FILE"
+}
+
+append_transcript() {
+    local event="$1"
+    local payload="$2"
+    jq -nc \
+        --arg event "$event" \
+        --arg session "$SESSION_ID" \
+        --arg time "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        --arg payload "$payload" \
+        '{session:$session,event:$event,time:$time,payload:$payload}' \
+        >>"$TRANSCRIPT_FILE"
+}
+
+trim_context() {
+    if [[ "$(jq 'length' <<<"$MESSAGES")" -gt "$CONTEXT_MESSAGES" ]]; then
+        local recent_count=$((CONTEXT_MESSAGES - 1))
+        MESSAGES="$(jq -c --argjson recent "$recent_count" '
+            .[0:1] + .[-$recent:]
+        ' <<<"$MESSAGES")"
+    fi
+}
+
+save_state
+append_transcript "session_start" "Session loaded"
+
+coproc MCP { env \
+    AGNT_WORKSPACE="$WORKSPACE" \
+    AGNT_APPROVAL_MODE="$APPROVAL_MODE" \
+    AGNT_DIR="$AGNT_DIR" \
+    "$MCP_SERVER"; }
 
 cleanup() {
-    if [[ -n "${MCP_PID:-}" ]]; then
-        kill "$MCP_PID" 2>/dev/null
+    if [[ -n "${MCP_PID:-}" ]] && kill -0 "$MCP_PID" 2>/dev/null; then
+        kill "$MCP_PID" 2>/dev/null || true
     fi
 }
 trap cleanup EXIT
 
 call_mcp() {
-    if ! kill -0 "$MCP_PID" 2>/dev/null; then
-        echo "MCP Server died unexpectedly." >&2
+    if [[ -z "${MCP_PID:-}" ]] || ! kill -0 "$MCP_PID" 2>/dev/null; then
+        echo "MCP server died unexpectedly." >&2
         exit 1
     fi
-    echo "$1" >&"${MCP[1]}"
-    read -r resp <&"${MCP[0]}"
-    echo "$resp"
+    printf '%s\n' "$1" >&"${MCP[1]}"
+    if ! IFS= read -r response <&"${MCP[0]}"; then
+        echo "MCP server returned no response." >&2
+        exit 1
+    fi
+    printf '%s' "$response"
 }
 
-INIT_CALL=$(jq -n -c '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-25","capabilities":{},"clientInfo":{"name":"bash-agent","version":"2.0"}}}')
+INIT_CALL="$(jq -nc '
+    {
+        jsonrpc:"2.0",
+        id:1,
+        method:"initialize",
+        params:{
+            protocolVersion:"2024-11-25",
+            capabilities:{},
+            clientInfo:{name:"host-agent",version:"2.0"}
+        }
+    }
+')"
 call_mcp "$INIT_CALL" >/dev/null
-
-SYSTEM_PROMPT="You are a meticulous senior software engineer and technical writer working inside a project workspace.
-To call a tool, respond ONLY with a single raw JSON object (no markdown fences, no commentary).
-
-Available tools:
-1. List directory: {\"tool\": \"list_dir\", \"arguments\": {\"path\": \"./OUTPUT\"}}
-2. Read file: {\"tool\": \"file_read\", \"arguments\": {\"path\": \"./OUTPUT/file.md\"}}
-3. Append to file (preserves existing content): {\"tool\": \"file_append\", \"arguments\": {\"path\": \"./OUTPUT/file.md\", \"content\": \"## New Section...\"}}
-4. Replace exact text in file: {\"tool\": \"file_replace\", \"arguments\": {\"path\": \"./OUTPUT/file.md\", \"old_text\": \"exact old text\", \"new_text\": \"replacement text\"}}
-5. Create new file (ONLY for brand-new files): {\"tool\": \"file_write\", \"arguments\": {\"path\": \"./OUTPUT/new.md\", \"content\": \"...\"}}
-6. Run shell command: {\"tool\": \"sys_exec\", \"arguments\": {\"command\": \"ls -la\"}}
-
-MANDATORY WORKFLOW & SELF-CHECK RULES:
-- NEVER use file_write on an existing file—it erases existing content! Always inspect with list_dir and file_read first, then use file_append to add sections or file_replace to edit specific parts.
-- Build comprehensive content iteratively across multiple turns (one tool call per turn). Write deep explanations, complete code examples, and exercises rather than short summaries.
-- SELF-CHECK BEFORE FINISHING: After editing or expanding files, call file_read on the modified files to verify that no existing content was lost and all parts of the user's request are complete.
-- Only reply with plain text AFTER your self-check confirms all files are complete."
-
-MESSAGES=$(jq -n --arg sys "$SYSTEM_PROMPT" '[{"role": "system", "content": $sys}]')
+MCP_REQUEST_ID=1
 
 process_turn() {
     local user_prompt="$1"
-    MESSAGES=$(echo "$MESSAGES" | jq --arg user "$user_prompt" '. + [{"role": "user", "content": $user}]')
+    MESSAGES="$(jq -c --arg prompt "$user_prompt" '
+        . + [{"role":"user","content":$prompt}]
+    ' <<<"$MESSAGES")"
+    save_state
+    append_transcript "user" "$user_prompt"
 
-    local max_iterations=15
     local iteration=0
+    while [[ "$iteration" -lt "$MAX_ITERATIONS" ]]; do
+        ((iteration+=1))
+        echo -e "\n\033[1;30mThinking (step $iteration/$MAX_ITERATIONS)...\033[0m"
 
-    while [[ $iteration -lt $max_iterations ]]; do
+        trim_context
 
-        ((iteration++))
-        echo -e "\n\033[1;30mThinking (Step $iteration/$max_iterations)...\033[0m"
-
-        PAYLOAD=$(jq -n --argjson msgs "$MESSAGES" '{"messages": $msgs, "temperature": 0.15, "max_tokens": 4096}')
-        RESPONSE=$(curl -s "$LLAMA_API" -H "Content-Type: application/json" -d "$PAYLOAD")
-
-        AI_OUT=$(echo "$RESPONSE" | jq -r '.choices[0].message.content // empty')
-
-        if [ -z "$AI_OUT" ]; then
-            echo -e "\033[1;31m[Error]\033[0m Empty response from llama-server."
-            break
-        fi
-
-        CLEAN_JSON=$(echo "$AI_OUT" | sed -E 's/^```json//g; s/^```//g; s/```$//g')
-
-        if echo "$CLEAN_JSON" | jq -e '.tool' >/dev/null 2>&1; then
-            TOOL_NAME=$(echo "$CLEAN_JSON" | jq -r '.tool')
-            echo -e "\033[1;36m[Tool Call]\033[0m: $TOOL_NAME"
-
-            MCP_CALL=$(jq -c -n --arg name "$TOOL_NAME" --argjson args "$(echo "$CLEAN_JSON" | jq .arguments)" \
-                '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":$name,"arguments":$args}}')
-
-            MCP_RESP=$(call_mcp "$MCP_CALL")
-            TOOL_RESULT=$(echo "$MCP_RESP" | jq -r '.result.content[0].text')
-
-            echo -e "\033[1;32m[Observation]\033[0m: ${TOOL_RESULT:0:200}"
-
-            MESSAGES=$(echo "$MESSAGES" | jq --arg ai "$AI_OUT" --arg res "$TOOL_RESULT" \
-                '. + [{"role": "assistant", "content": $ai}, {"role": "user", "content": ("Observation: " + $res)}]')
+        local payload
+        if [[ -n "$MODEL_NAME" ]]; then
+            payload="$(jq -nc \
+                --argjson msgs "$MESSAGES" \
+                --arg model "$MODEL_NAME" \
+                '{model:$model,messages:$msgs,temperature:0.15,max_tokens:4096}')"
         else
-            echo -e "\n\033[1;35m[Agent]\033[0m:\n$AI_OUT"
-            MESSAGES=$(echo "$MESSAGES" | jq --arg ai "$AI_OUT" '. + [{"role": "assistant", "content": $ai}]')
+            payload="$(jq -nc \
+                --argjson msgs "$MESSAGES" \
+                '{messages:$msgs,temperature:0.15,max_tokens:4096}')"
+        fi
+
+        local response
+        if ! response="$(curl --fail-with-body --silent --show-error \
+            --max-time "$API_TIMEOUT" \
+            --header "Content-Type: application/json" \
+            --data-binary "$payload" \
+            "$LLAMA_API")"; then
+            echo -e "\033[1;31m[Error]\033[0m The local LLM endpoint request failed."
             break
         fi
+
+        if ! jq -e 'type == "object"' >/dev/null 2>&1 <<<"$response"; then
+            echo -e "\033[1;31m[Error]\033[0m The endpoint returned invalid JSON."
+            break
+        fi
+
+        local api_error
+        api_error="$(jq -r '.error.message // (.error | tostring) // empty' <<<"$response" 2>/dev/null)"
+        if [[ -n "$api_error" && "$api_error" != "null" ]]; then
+            echo -e "\033[1;31m[Error]\033[0m $api_error"
+            append_transcript "error" "$api_error"
+            break
+        fi
+
+        local ai_out
+        ai_out="$(jq -r '.choices[0].message.content // .choices[0].text // empty' <<<"$response")"
+        if [[ -z "$ai_out" ]]; then
+            ai_out="$(jq -r '.choices[0].message.tool_calls[0].function.arguments // empty' <<<"$response")"
+        fi
+
+        local clean_json=""
+        if [[ -n "$ai_out" ]]; then
+            clean_json="$(sed -E 's/^```json[[:space:]]*//I; s/^```[[:space:]]*//I; s/[[:space:]]*```$//' <<<"$ai_out")"
+        fi
+
+        local tool_name=""
+        local tool_args="{}"
+        if jq -e 'type == "object" and (.tool | type == "string")' >/dev/null 2>&1 <<<"$clean_json"; then
+            tool_name="$(jq -r '.tool' <<<"$clean_json")"
+            tool_args="$(jq -c '.arguments // {}' <<<"$clean_json")"
+        else
+            local native_tool_name
+            local native_tool_args
+            native_tool_name="$(jq -r '.choices[0].message.tool_calls[0].function.name // empty' <<<"$response")"
+            native_tool_args="$(jq -r '.choices[0].message.tool_calls[0].function.arguments // empty' <<<"$response")"
+            if [[ -n "$native_tool_name" ]]; then
+                tool_name="$native_tool_name"
+                if jq -e 'type == "object"' >/dev/null 2>&1 <<<"$native_tool_args"; then
+                    tool_args="$(jq -c '.' <<<"$native_tool_args")"
+                elif [[ -n "$native_tool_args" ]]; then
+                    tool_args="{}"
+                fi
+            fi
+        fi
+
+        if [[ -n "$tool_name" ]]; then
+            echo -e "\033[1;36m[Tool Call]\033[0m $tool_name"
+            ((MCP_REQUEST_ID+=1))
+            MCP_CALL="$(jq -nc \
+                --argjson id "$MCP_REQUEST_ID" \
+                --arg name "$tool_name" \
+                --argjson args "$tool_args" \
+                '{jsonrpc:"2.0",id:$id,method:"tools/call",params:{name:$name,arguments:$args}}')"
+
+            MCP_RESPONSE="$(call_mcp "$MCP_CALL")"
+            if jq -e '.error' >/dev/null 2>&1 <<<"$MCP_RESPONSE"; then
+                TOOL_RESULT="$(jq -r '.error.message // "MCP tool call failed"' <<<"$MCP_RESPONSE")"
+            else
+                TOOL_RESULT="$(jq -r '.result.content[0].text // "MCP tool returned no text"' <<<"$MCP_RESPONSE")"
+            fi
+
+            echo -e "\033[1;32m[Observation]\033[0m ${TOOL_RESULT:0:240}"
+            append_transcript "tool_call" "$tool_name"
+            append_transcript "observation" "$TOOL_RESULT"
+
+            MESSAGES="$(jq -c \
+                --arg ai "$ai_out" \
+                --arg observation "$TOOL_RESULT" '
+                . + [
+                    {"role":"assistant","content":$ai},
+                    {"role":"user","content":"Observation: "+$observation}
+                ]
+            ' <<<"$MESSAGES")"
+            save_state
+            continue
+        fi
+
+        if [[ -z "$ai_out" ]]; then
+            echo -e "\033[1;31m[Error]\033[0m The endpoint returned no assistant content."
+            append_transcript "error" "The endpoint returned no assistant content"
+            break
+        fi
+
+        echo -e "\n\033[1;35m[Agent]\033[0m:\n$ai_out"
+        MESSAGES="$(jq -c --arg ai "$ai_out" '
+            . + [{"role":"assistant","content":$ai}]
+        ' <<<"$MESSAGES")"
+        save_state
+        append_transcript "assistant" "$ai_out"
+        return 0
     done
 
-    if [ $iteration -eq $max_iterations ]; then
-        echo -e "\n\033[1;31m[Warning]\033[0m Reached maximum iterations ($max_iterations)."
+    if [[ "$iteration" -ge "$MAX_ITERATIONS" ]]; then
+        echo -e "\n\033[1;33m[Warning]\033[0m Reached maximum tool iterations ($MAX_ITERATIONS)."
+        append_transcript "warning" "Reached maximum tool iterations"
     fi
 }
 
-if [ -n "$1" ]; then
-    process_turn "$1"
+if [[ ${#POSITIONAL[@]} -gt 0 ]]; then
+    PROMPT="$(printf '%s ' "${POSITIONAL[@]}")"
+    PROMPT="${PROMPT% }"
+    process_turn "$PROMPT"
 else
-    echo -e "\033[1;34mInteractive Agent Started.\033[0m Type 'exit' to quit, or '/clear' to reset memory."
+    echo -e "\033[1;34mInteractive AGNT session:\033[0m $SESSION_ID"
+    echo "Workspace: $WORKSPACE"
+    echo "Commands: exit, quit, /clear, /session"
+
     while true; do
         echo -ne "\n\033[1;33mYou > \033[0m"
-        read -r user_input
+        if ! IFS= read -r user_input; then
+            break
+        fi
         [[ "$user_input" == "exit" || "$user_input" == "quit" ]] && break
         [[ -z "$user_input" ]] && continue
-        if [[ "$user_input" == "/clear" ]]; then
-            MESSAGES=$(jq -n --arg sys "$SYSTEM_PROMPT" '[{"role": "system", "content": $sys}]')
-            echo "Conversation memory cleared."
-            continue
-        fi
+
+        case "$user_input" in
+            /clear)
+                MESSAGES="$(jq -nc --arg sys "$SYSTEM_PROMPT" '[{"role":"system","content":$sys}]')"
+                save_state
+                echo "Conversation memory cleared."
+                continue
+                ;;
+            /session)
+                echo "Session: $SESSION_ID"
+                echo "State: $STATE_FILE"
+                echo "Transcript: $TRANSCRIPT_FILE"
+                continue
+                ;;
+        esac
+
         process_turn "$user_input"
     done
 fi
