@@ -425,10 +425,36 @@ print_status
 run_privileged() {
     if [[ $(id -u) -eq 0 ]]; then
         "$@"
-    elif command -v sudo >/dev/null 2>&1; then
-        sudo -A "$@"
+        local status=$?
+        return "$status"
+    elif ! command -v sudo >/dev/null 2>&1; then
+        echo "Root or sudo is required for host package installation." >&2
+        return 1
+    fi
+
+    local askpass="${SUDO_ASKPASS:-}"
+    if [[ -z "$askpass" ]]; then
+        local candidate
+        for candidate in \
+            /usr/bin/ssh-askpass \
+            /usr/bin/ssh-askpass-gnome \
+            /usr/bin/ksshaskpass \
+            /usr/bin/lxqt-openssh-askpass \
+            /usr/libexec/openssh/ssh-askpass; do
+            if [[ -x "$candidate" ]]; then
+                askpass="$candidate"
+                break
+            fi
+        done
+    fi
+
+    if [[ -n "$askpass" && -x "$askpass" ]]; then
+        SUDO_ASKPASS="$askpass" sudo -A "$@"
+    elif [[ -t 0 ]]; then
+        sudo "$@"
     else
-        echo "Root or sudo -A is required for host package installation." >&2
+        echo "Host package installation requires an interactive terminal or an askpass program." >&2
+        echo "Run this command in a host terminal, or set SUDO_ASKPASS to an executable askpass program." >&2
         return 1
     fi
 }
