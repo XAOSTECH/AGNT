@@ -323,10 +323,10 @@ if [[ "$DRY_RUN" == "1" ]]; then
     if [[ "$RUNTIME" == "llama" ]]; then
         echo "+ bind: $MODELS_DIR:/models:ro"
         echo "+ bind: $CACHE_DIR/llama:/cache:rw"
-        echo "+ publish: $HOST_PORT:9931"
+        echo "+ publish: 127.0.0.1:$HOST_PORT:9931"
     else
         echo "+ bind: ${AGNT_OLLAMA_MODELS_DIR:-$AGNT_DIR/models/ollama}:/root/.ollama:rw"
-        echo "+ publish: $HOST_PORT:11434"
+        echo "+ publish: 127.0.0.1:$HOST_PORT:11434"
     fi
     exit 0
 fi
@@ -422,7 +422,7 @@ if [[ "$RUNTIME" == "llama" ]]; then
         "${engine_args[@]}" \
         "${gpu_args[@]}" \
         "${bind_args[@]}" \
-        -p "$HOST_PORT:9931" \
+        -p "127.0.0.1:$HOST_PORT:9931" \
         "$IMAGE" \
         -m "/models/$MODEL_NAME" \
         --host 0.0.0.0 \
@@ -473,7 +473,7 @@ else
         "${engine_args[@]}" \
         "${gpu_args[@]}" \
         "${bind_args[@]}" \
-        -p "$HOST_PORT:11434" \
+        -p "127.0.0.1:$HOST_PORT:11434" \
         --env OLLAMA_HOST=0.0.0.0:11434 \
         --env OLLAMA_CONTEXT_LENGTH="${OLLAMA_CONTEXT_LENGTH:-32768}" \
         --env OLLAMA_KEEP_ALIVE="${OLLAMA_KEEP_ALIVE:--1}" \
