@@ -176,6 +176,39 @@ case "$RUNTIME" in
         ;;
 esac
 
+if [[ "$RUNTIME" == "llama" || "$RUNTIME" == "ollama" ]]; then
+    inference_args=("$RUNTIME")
+    if [[ -n "$CONTAINER_RUNTIME" ]]; then
+        inference_args+=(--container-runtime "$CONTAINER_RUNTIME")
+    fi
+    if [[ -n "$CONTAINER_IMAGE" && "$CONTAINER_IMAGE" != "devcontrol/dev-tools:latest" ]]; then
+        inference_args+=(--image "$CONTAINER_IMAGE")
+    elif [[ "$RUNTIME" == "llama" && -n "${AGNT_LLAMA_IMAGE:-}" ]]; then
+        inference_args+=(--image "$AGNT_LLAMA_IMAGE")
+    elif [[ "$RUNTIME" == "ollama" && -n "${AGNT_OLLAMA_IMAGE:-}" ]]; then
+        inference_args+=(--image "$AGNT_OLLAMA_IMAGE")
+    fi
+    if [[ -n "$MODEL" ]]; then
+        inference_args+=(--model "$MODEL")
+    fi
+    if [[ "$PULL_IMAGE" == "1" ]]; then
+        inference_args+=(--pull-image)
+    fi
+    if [[ "$RECREATE" == "1" ]]; then
+        inference_args+=(--recreate)
+    fi
+    if [[ "$CHECK_ONLY" == "1" ]]; then
+        inference_args+=(--check)
+    fi
+    if [[ "$DRY_RUN" == "1" ]]; then
+        inference_args+=(--dry-run)
+    fi
+    if [[ "$SMOKE" == "1" ]]; then
+        echo "Use run_inference_container.sh --check to verify the inference endpoint."
+    fi
+    exec "$SCRIPT_DIR/run_inference_container.sh" "${inference_args[@]}"
+fi
+
 if [[ -z "$CONTAINER_RUNTIME" ]]; then
     if command -v podman >/dev/null 2>&1; then
         CONTAINER_RUNTIME="podman"
