@@ -99,7 +99,7 @@ command_is_allowed() {
         git)
             [[ $# -gt 0 ]] || return 1
             case "$1" in
-                status|diff|log|show|grep|branch|rev-parse|ls-files|check-ignore|check-ref-format)
+                status | diff | log | show | grep | branch | rev-parse | ls-files | check-ignore | check-ref-format)
                     return 0
                     ;;
                 *)
@@ -108,10 +108,10 @@ command_is_allowed() {
                     ;;
             esac
             ;;
-        ls|pwd|find|rg|grep|cat|head|tail|wc|stat|file|which|jq|sed|awk|sort|cut|tr|diff|test|true|false|env|printf|echo|dirname|basename|realpath|uname|date|nproc|lscpu|free|df|du|ps)
+        ls | pwd | find | rg | grep | cat | head | tail | wc | stat | file | which | jq | sed | awk | sort | cut | tr | diff | test | true | false | env | printf | echo | dirname | basename | realpath | uname | date | nproc | lscpu | free | df | du | ps)
             return 0
             ;;
-        bash|sh|make|cmake|ninja|cargo|go|python|python3|node|npm|npx|pytest)
+        bash | sh | make | cmake | ninja | cargo | go | python | python3 | node | npm | npx | pytest)
             [[ "$ALLOW_EXEC" == "1" ]] && return 0
             return 1
             ;;
@@ -125,7 +125,7 @@ execute_command() {
     local command="$1"
 
     case "$command" in
-        *';'*|*'|'*|*'>'*|*'<'*|*'&'*|*'`'*|*'$('*)
+        *';'* | *'|'* | *'>'* | *'<'* | *'&'* | *'`'* | *'$('*)
             echo "Shell operators are not permitted in sys_exec."
             return 1
             ;;
@@ -147,7 +147,7 @@ execute_command() {
     local arg
     for arg in "${argv[@]:1}"; do
         case "$arg" in
-            -C|--git-dir=*|--work-tree=*|-exec|-execdir|-ok|-okdir|-c)
+            -C | --git-dir=* | --work-tree=* | -exec | -execdir | -ok | -okdir | -c)
                 echo "This command argument is not allowed: $arg"
                 return 1
                 ;;
@@ -157,7 +157,7 @@ execute_command() {
                     return 1
                 }
                 ;;
-            ../*|*/../*|.)
+            ../* | */../* | .)
                 echo "Relative path is outside the workspace: $arg"
                 return 1
                 ;;

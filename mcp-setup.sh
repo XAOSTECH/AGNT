@@ -29,7 +29,7 @@ for argument in "$@"; do
         --print-env)
             PRINT_ENV=1
             ;;
-        -h|--help)
+        -h | --help)
             usage
             exit 0
             ;;
