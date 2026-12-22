@@ -8,15 +8,18 @@ It does not use BYOK, cloud API keys or model-provider credentials. A Hugging Fa
 
 ```text
 Host
-├── llama.cpp build or Ollama installation
-├── llama.cpp GGUF files or Ollama model store
+├── llama.cpp or Ollama companion container
+├── manually downloaded llama.cpp GGUF files
+├── Ollama model store
 ├── cache/runtime
 └── sessions/<session-id>
 
 Development container
+├── devcontrol/dev-tools:latest
 ├── /opt/agnt/agent.sh - read-only host mount
 ├── /opt/agnt/mcp_server.sh - read-only host mount
-└── /workspaces/PRC - workspace bind mount
+├── /workspaces/PRC - workspace bind mount
+└── host inference endpoint
 
 llama.cpp endpoint: http://127.0.0.1:9931
 Ollama endpoint: http://127.0.0.1:11434
@@ -46,6 +49,8 @@ Workspace container
 
 The old `agnt-dev-tools` container is not the inference runner. Remove it with the cleanup script if it was created by an earlier container smoke test.
 
+Containerising inference does not require rebuilding or modifying `devcontrol/dev-tools:latest`. The existing dev-tools image remains the VS Code workspace image.
+
 ## Easy setup
 
 Run the installer without model downloads or forced container pulls:
@@ -54,7 +59,7 @@ Run the installer without model downloads or forced container pulls:
 ./install.sh --interactive
 ```
 
-It offers host, container and combined setup. Container setup starts a dedicated llama.cpp or Ollama service container. Container setup mounts GGUF or Ollama model storage and cache storage, but no llama.cpp source checkout.
+It offers host, container and combined setup. Container setup creates a workspace container from `devcontrol/dev-tools:latest`. Add `--start-inference` explicitly when the llama.cpp or Ollama companion service should also be started.
 
 Prepare llama.cpp on the host and repair missing build tools:
 
@@ -78,13 +83,21 @@ Configure an already-running OpenAI-compatible endpoint without provider credent
     --api-url http://127.0.0.1:1234/v1/chat/completions
 ```
 
-Create the containerised llama.cpp runner with an explicitly requested image:
+Create the dev-tools workspace container without starting inference:
+
+```bash
+./install.sh --runtime llama --mode container \
+    --container-runtime podman \
+    --pull-image --recreate-container
+```
+
+Add `--start-inference` only when the dedicated llama.cpp service is wanted:
 
 ```bash
 ./install.sh --runtime llama --mode container \
     --container-runtime podman \
     --pull-image --recreate-container \
-    --container-smoke
+    --start-inference --container-smoke
 ```
 
 Use Docker instead of Podman when Docker is the available local engine:
@@ -93,6 +106,38 @@ Use Docker instead of Podman when Docker is the available local engine:
 ./install.sh --runtime llama --mode container \
     --container-runtime docker \
     --pull-image --recreate-container
+```
+
+## Quick dev-tools workspace container
+
+Reuse the existing `devcontrol/dev-tools:latest` 26.04 image without rebuilding it:
+
+```bash
+cd AGNT
+./containerise.sh \
+    --runtime llama \
+    --container-runtime podman \
+    --container-image devcontrol/dev-tools:latest \
+    --pull-image \
+    --recreate
+```
+
+Omit `--pull-image` if the image is already available locally. The command creates `agnt-dev-tools`, mounts the workspace at `/workspaces/PRC`, and mounts only [agent.sh](agent.sh) and [mcp_server.sh](mcp_server.sh) read-only under `/opt/agnt`.
+
+In VS Code, use `Dev Containers: Attach to Running Container` and select `agnt-dev-tools`. No AGNT model, llama.cpp source or Ollama model storage is copied into the workspace container.
+
+Start the separate inference companion only after the workspace container exists:
+
+```bash
+./run_inference_container.sh llama --pull-image --recreate
+```
+
+Test the connection from inside the workspace container:
+
+```bash
+podman exec agnt-dev-tools curl -fsS http://host.containers.internal:9931/health
+podman exec agnt-dev-tools bash -lc \
+  'AGNT_API_URL=http://host.containers.internal:9931/v1/chat/completions AGNT_APPROVAL_MODE=deny AGNT_ALLOW_SUBAGENTS=0 /opt/agnt/agent.sh --session container-smoke --workspace /workspaces/PRC --result-only "Reply exactly: CONTAINER_OK"'
 ```
 
 The installer saves local configuration in `config.env` and `~/.config/agnt/config.env`. Neither file is a credential store. Model GGUF files and Ollama model downloads remain operator-controlled.
@@ -168,17 +213,42 @@ ss -ltnp 'sport = :9931'
 Stop only the exact PID shown for that server, after confirming it belongs to AGNT:
 
 ```bash
-kill <PID>
+./cleanup.sh --remove-host-listener <PID>
 ```
 
-After containerised inference is working, the old host build can be removed optionally:
+Remove container and host-runner pollution first with a dry-run:
 
 ```bash
+./cleanup.sh --dry-run
+./cleanup.sh --remove-host-deps --remove-mcp-config --dry-run
+```
+
+Then remove only the known AGNT containers and local host configuration:
+
+```bash
+./cleanup.sh --remove-agent-container --remove-inference-containers
+./cleanup.sh --remove-host-deps --remove-mcp-config
+```
+
+`--remove-host-deps` removes only CMake, Ninja and pkg-config. It preserves `build-essential` and the GCC/G++ toolchain. It does not remove a host Ollama installation or model state.
+
+After containerised inference has passed, remove the old llama.cpp build and source separately:
+
+```bash
+./cleanup.sh --remove-host-build --dry-run
 ./cleanup.sh --remove-host-build
+./cleanup.sh --remove-host-source --dry-run
 ./cleanup.sh --remove-host-source
 ```
 
-The cleanup script never removes model GGUF files or session directories. `--remove-host-source` removes only a verified AGNT/llama.cpp Git checkout.
+Remove a host Ollama binary and service only if Ollama is no longer needed outside AGNT:
+
+```bash
+./cleanup.sh --remove-host-ollama --dry-run
+./cleanup.sh --remove-host-ollama
+```
+
+The cleanup script never removes model GGUF files or session directories. `--remove-host-source` removes only a verified AGNT/llama.cpp Git checkout. Host Ollama model state under `~/.ollama` is also preserved.
 
 ## Host setup
 
@@ -335,7 +405,7 @@ Devcontainer configurations should mount only these host files:
 - `AGNT/agent.sh`
 - `AGNT/mcp_server.sh`
 
-They should not mount llama.cpp source, GGUF files, Ollama model storage or runtime caches into container images or container filesystems. The container calls the selected host server through `host.containers.internal:9931` or `host.containers.internal:11434`.
+They should mount the workspace and named VS Code state separately. They should not mount llama.cpp source, GGUF files, Ollama model storage or runtime caches into the dev-tools workspace container. The dev-tools container calls the selected inference companion through `host.containers.internal:9931` or `host.containers.internal:11434`.
 
 VS Code integration is optional. The same reusable runner can operate outside VS Code, so Copilot BYOK or provider configuration is not part of AGNT.
 
@@ -357,6 +427,14 @@ Check the dedicated inference containers:
 ./run_inference_container.sh llama --check
 ./run_inference_container.sh ollama --check
 podman ps --filter name=agnt-
+```
+
+Check the dev-tools workspace container:
+
+```bash
+./containerise.sh --check
+podman exec agnt-dev-tools curl -fsS http://host.containers.internal:9931/health
+podman exec agnt-dev-tools bash -lc 'command -v curl && test -r /opt/agnt/agent.sh'
 ```
 
 Run a keyless endpoint turn from an existing workspace or VS Code devcontainer:
