@@ -1,0 +1,17 @@
+{
+  "servers": {
+    "agnt": {
+      "type": "stdio",
+      "command": "/bin/bash",
+      "args": [
+        "--noprofile",
+        "--norc",
+        "/opt/agnt/mcp_server.sh"
+      ],
+      "env": {
+        "AGNT_WORKSPACE": "/workspaces/PRC",
+        "AGNT_APPROVAL_MODE": "ask"
+      }
+    }
+  }
+}
