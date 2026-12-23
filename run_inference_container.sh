@@ -453,14 +453,14 @@ else
 fi
 
 if container_running; then
-    if [[ "$RUNTIME" == "llama" ]] &&
-        "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" curl -fsS --max-time 3 http://127.0.0.1:9931/health >/dev/null 2>&1; then
+    if [[ "$RUNTIME" == "llama" ]] \
+        && "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" curl -fsS --max-time 3 http://127.0.0.1:9931/health >/dev/null 2>&1; then
         echo "Inference endpoint is ready: $HEALTH_URL"
         echo "Host runner ready: $CONTAINER_NAME"
         exit 0
     fi
-    if [[ "$RUNTIME" == "ollama" ]] &&
-        "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" curl -fsS --max-time 3 http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
+    if [[ "$RUNTIME" == "ollama" ]] \
+        && "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" curl -fsS --max-time 3 http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
         echo "Inference endpoint is ready: $HEALTH_URL"
         echo "Host runner ready: $CONTAINER_NAME"
         exit 0
