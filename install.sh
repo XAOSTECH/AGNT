@@ -381,9 +381,9 @@ if [[ "$MODE" == "auto" ]]; then
     fi
 fi
 
-if [[ "$MODE" == "container" || "$MODE" == "both" ]] &&
-    [[ -n "$CONTAINER_RUNTIME" ]] &&
-    ! local_image_exists "$CONTAINER_RUNTIME" "$CONTAINER_IMAGE"; then
+if [[ "$MODE" == "container" || "$MODE" == "both" ]] \
+    && [[ -n "$CONTAINER_RUNTIME" ]] \
+    && ! local_image_exists "$CONTAINER_RUNTIME" "$CONTAINER_IMAGE"; then
     if [[ "$INTERACTIVE" == "1" && -t 0 && "$DRY_RUN" != "1" ]]; then
         echo "The dev-tools category image is not available locally:"
         echo "  $CONTAINER_IMAGE"
