@@ -526,10 +526,10 @@ prune_stale_runner_storage() {
     local stale
     if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
         mapfile -t stale < <(
-            podman ps -a --format '{{.Names}}' 2>/dev/null |
-                grep -E '^agnt-(dev-tools|llama|ollama|host)(-|$)' |
-                grep -vxF "$CONTAINER_NAME" |
-                sort -u
+            podman ps -a --format '{{.Names}}' 2>/dev/null \
+                | grep -E '^agnt-(dev-tools|llama|ollama|host)(-|$)' \
+                | grep -vxF "$CONTAINER_NAME" \
+                | sort -u
         )
         for stale in "${stale[@]}"; do
             podman rm -f "$stale" >/dev/null 2>&1 || true
@@ -538,10 +538,10 @@ prune_stale_runner_storage() {
         podman image prune --force >/dev/null 2>&1 || true
     else
         mapfile -t stale < <(
-            docker ps -a --format '{{.Names}}' 2>/dev/null |
-                grep -E '^agnt-(dev-tools|llama|ollama|host)(-|$)' |
-                grep -vxF "$CONTAINER_NAME" |
-                sort -u
+            docker ps -a --format '{{.Names}}' 2>/dev/null \
+                | grep -E '^agnt-(dev-tools|llama|ollama|host)(-|$)' \
+                | grep -vxF "$CONTAINER_NAME" \
+                | sort -u
         )
         for stale in "${stale[@]}"; do
             docker rm -f "$stale" >/dev/null 2>&1 || true
