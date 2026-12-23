@@ -20,6 +20,9 @@ Options:
   --remove-host-deps
   --remove-mcp-config
   --remove-host-ollama
+  --remove-ollama-state
+  --remove-model-files
+  --remove-session-files
   --remove-host-listener PID
   --dry-run
   -h, --help
@@ -41,6 +44,9 @@ REMOVE_HOST_SOURCE=0
 REMOVE_HOST_DEPS=0
 REMOVE_MCP_CONFIG=0
 REMOVE_HOST_OLLAMA=0
+REMOVE_OLLAMA_STATE=0
+REMOVE_MODEL_FILES=0
+REMOVE_SESSION_FILES=0
 HOST_LISTENER_PID=""
 DRY_RUN=0
 
@@ -82,6 +88,18 @@ while [[ $# -gt 0 ]]; do
             REMOVE_HOST_OLLAMA=1
             shift
             ;;
+        --remove-ollama-state)
+            REMOVE_OLLAMA_STATE=1
+            shift
+            ;;
+        --remove-model-files)
+            REMOVE_MODEL_FILES=1
+            shift
+            ;;
+        --remove-session-files)
+            REMOVE_SESSION_FILES=1
+            shift
+            ;;
         --remove-host-listener)
             [[ $# -ge 2 ]] || {
                 echo "cleanup.sh: --remove-host-listener requires an exact PID" >&2
@@ -113,6 +131,9 @@ if [[ "$REMOVE_AGENT_CONTAINER" == "0"
     && "$REMOVE_HOST_DEPS" == "0"
     && "$REMOVE_MCP_CONFIG" == "0"
     && "$REMOVE_HOST_OLLAMA" == "0"
+    && "$REMOVE_OLLAMA_STATE" == "0"
+    && "$REMOVE_MODEL_FILES" == "0"
+    && "$REMOVE_SESSION_FILES" == "0"
     && -z "$HOST_LISTENER_PID" ]]; then
     REMOVE_AGENT_CONTAINER=1
     REMOVE_INFERENCE_CONTAINERS=1
@@ -369,15 +390,72 @@ remove_host_ollama() {
     echo "Host Ollama model state was preserved."
 }
 
+remove_ollama_state() {
+    local ollama_state="${HOME}/.ollama"
+    local agnt_ollama_models="${AGNT_DIR}/models/ollama"
+    local agnt_ollama_cache="${AGNT_DIR}/cache/ollama"
+
+    for path in "$ollama_state" "$agnt_ollama_models" "$agnt_ollama_cache"; do
+        if [[ "$DRY_RUN" == "1" ]]; then
+            if [[ -e "$path" ]]; then
+                echo "+ rm -rf -- $path"
+            else
+                echo "+ absent: $path"
+            fi
+        elif [[ -e "$path" ]]; then
+            rm -rf -- "$path"
+            echo "Removed Ollama state: $path"
+        else
+            echo "Ollama state absent: $path"
+        fi
+    done
+}
+
+remove_model_files() {
+    local models_dir="${AGNT_DIR}/models"
+    if [[ "$DRY_RUN" == "1" ]]; then
+        if [[ -e "$models_dir" ]]; then
+            echo "+ rm -rf -- $models_dir"
+        else
+            echo "+ absent: $models_dir"
+        fi
+    elif [[ -e "$models_dir" ]]; then
+        rm -rf -- "$models_dir"
+        echo "Removed AGNT model files: $models_dir"
+    else
+        echo "AGNT model files absent: $models_dir"
+    fi
+}
+
+remove_session_files() {
+    local sessions_dir="${AGNT_DIR}/sessions"
+    if [[ "$DRY_RUN" == "1" ]]; then
+        if [[ -e "$sessions_dir" ]]; then
+            echo "+ rm -rf -- $sessions_dir"
+        else
+            echo "+ absent: $sessions_dir"
+        fi
+    elif [[ -e "$sessions_dir" ]]; then
+        rm -rf -- "$sessions_dir"
+        echo "Removed AGNT session files: $sessions_dir"
+    else
+        echo "AGNT session files absent: $sessions_dir"
+    fi
+}
+
 if [[ "$REMOVE_AGENT_CONTAINER" == "1" && -n "$CONTAINER_RUNTIME" ]]; then
     remove_container "agnt-dev-tools"
     remove_container "agnt-host"
+    remove_container "agnt-llama"
+    remove_container "agnt-ollama"
 fi
 
 if [[ "$REMOVE_INFERENCE_CONTAINERS" == "1"
     && "$REMOVE_AGENT_CONTAINER" != "1"
     && -n "$CONTAINER_RUNTIME" ]]; then
     remove_container "agnt-host"
+    remove_container "agnt-llama"
+    remove_container "agnt-ollama"
 fi
 
 if [[ "$REMOVE_HOST_DEPS" == "1" ]]; then
@@ -390,6 +468,18 @@ fi
 
 if [[ "$REMOVE_HOST_OLLAMA" == "1" ]]; then
     remove_host_ollama
+fi
+
+if [[ "$REMOVE_OLLAMA_STATE" == "1" ]]; then
+    remove_ollama_state
+fi
+
+if [[ "$REMOVE_MODEL_FILES" == "1" ]]; then
+    remove_model_files
+fi
+
+if [[ "$REMOVE_SESSION_FILES" == "1" ]]; then
+    remove_session_files
 fi
 
 if [[ -n "$HOST_LISTENER_PID" ]]; then
