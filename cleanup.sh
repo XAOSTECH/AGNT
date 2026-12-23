@@ -500,9 +500,9 @@ prune_stale_runner_storage() {
     local stale
     if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
         mapfile -t stale < <(
-            podman ps -a --format '{{.Names}}' 2>/dev/null |
-                grep -E '^agnt-(dev-tools|llama|ollama|host)(-|$)' |
-                sort -u
+            podman ps -a --format '{{.Names}}' 2>/dev/null \
+                | grep -E '^agnt-(dev-tools|llama|ollama|host)(-|$)' \
+                | sort -u
         )
         for stale in "${stale[@]}"; do
             if [[ "$DRY_RUN" == "1" ]]; then
@@ -520,9 +520,9 @@ prune_stale_runner_storage() {
         fi
     else
         mapfile -t stale < <(
-            docker ps -a --format '{{.Names}}' 2>/dev/null |
-                grep -E '^agnt-(dev-tools|llama|ollama|host)(-|$)' |
-                sort -u
+            docker ps -a --format '{{.Names}}' 2>/dev/null \
+                | grep -E '^agnt-(dev-tools|llama|ollama|host)(-|$)' \
+                | sort -u
         )
         for stale in "${stale[@]}"; do
             if [[ "$DRY_RUN" == "1" ]]; then
