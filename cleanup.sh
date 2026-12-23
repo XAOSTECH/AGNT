@@ -371,11 +371,13 @@ remove_host_ollama() {
 
 if [[ "$REMOVE_AGENT_CONTAINER" == "1" && -n "$CONTAINER_RUNTIME" ]]; then
     remove_container "agnt-dev-tools"
+    remove_container "agnt-host"
 fi
 
-if [[ "$REMOVE_INFERENCE_CONTAINERS" == "1" && -n "$CONTAINER_RUNTIME" ]]; then
-    remove_container "agnt-llama"
-    remove_container "agnt-ollama"
+if [[ "$REMOVE_INFERENCE_CONTAINERS" == "1"
+    && "$REMOVE_AGENT_CONTAINER" != "1"
+    && -n "$CONTAINER_RUNTIME" ]]; then
+    remove_container "agnt-host"
 fi
 
 if [[ "$REMOVE_HOST_DEPS" == "1" ]]; then
