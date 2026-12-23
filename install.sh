@@ -947,6 +947,7 @@ save_configuration() {
         printf 'export AGNT_CUDA_BASE_IMAGE=%q\n' "$CUDA_BASE_IMAGE"
         printf 'export AGNT_START_INFERENCE=%q\n' "$START_INFERENCE"
         printf 'export AGNT_PULL_MODEL=%q\n' "$PULL_MODEL"
+        printf 'export AGNT_INSTALL_OLLAMA=%q\n' "$INSTALL_OLLAMA"
     } >"$REPO_CONFIG"
 
     cp -- "$REPO_CONFIG" "$USER_CONFIG"

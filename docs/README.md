@@ -142,6 +142,31 @@ podman inspect agnt-host --format '{{range .Mounts}}{{println .Source "=>" .Dest
 
 The mount list must include the selected workspace at `/workspace`.
 
+If `agnt-host` was recreated or Ollama was not installed in the new container:
+
+```bash
+./install.sh --runtime ollama --mode container \
+    --container-profile dev-tools \
+    --container-runtime podman \
+    --ollama-model mistral \
+    --install-ollama --pull-model
+```
+
+Then rerun host chat:
+
+```bash
+./agent.sh --workspace /home/user/PRO/AGNT \
+    "Reply exactly: HOST_RUNNER_OK"
+```
+
+Verify Ollama and the persistent mount:
+
+```bash
+curl -fsS http://127.0.0.1:11434/api/tags
+podman exec -u root agnt-host ollama list
+podman inspect agnt-host --format '{{range .Mounts}}{{println .Source "=>" .Destination}}{{end}}'
+```
+
 `agnt-host` is not the intended VS Code workspace. An existing or separate workspace container should keep its own VS Code session and reach the runner endpoint through `host.containers.internal`.
 
 Example:

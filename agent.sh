@@ -175,7 +175,12 @@ if [[ "${AGNT_MODE:-host}" == "container" ]] \
     if [[ "${AGNT_INSTALL_OLLAMA:-0}" == "1" ]]; then
         RUNNER_ARGS+=(--install-ollama)
     fi
-    if [[ "${AGNT_PULL_MODEL:-0}" == "1" ]]; then
+    if [[ "${AGNT_RUNTIME:-llama}" == "ollama" ]]; then
+        RUNNER_ARGS+=(--install-ollama)
+        if [[ -n "${AGNT_OLLAMA_MODEL:-}" || "${AGNT_PULL_MODEL:-0}" == "1" ]]; then
+            RUNNER_ARGS+=(--pull-model)
+        fi
+    elif [[ "${AGNT_PULL_MODEL:-0}" == "1" ]]; then
         RUNNER_ARGS+=(--pull-model)
     fi
 
