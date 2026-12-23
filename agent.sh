@@ -252,6 +252,9 @@ if [[ "${AGNT_MODE:-host}" == "container" ]] \
         CONTAINER_ENV+=(AGNT_RUNTIME=llama AGNT_API_URL=http://127.0.0.1:9931/v1/chat/completions)
     elif [[ "${AGNT_RUNTIME:-llama}" == "ollama" ]]; then
         CONTAINER_ENV+=(AGNT_RUNTIME=ollama AGNT_API_URL=http://127.0.0.1:11434/v1/chat/completions)
+        if [[ -n "$MODEL_NAME" ]]; then
+            CONTAINER_ENV+=("AGNT_MODEL_NAME=$MODEL_NAME" "AGNT_OLLAMA_MODEL=$MODEL_NAME")
+        fi
     else
         CONTAINER_API_URL="$LOCAL_LLM_API"
         if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
