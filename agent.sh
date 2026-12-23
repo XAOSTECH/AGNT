@@ -732,7 +732,8 @@ process_turn() {
                 '{messages:$msgs,tools:$tools,temperature:0.15}')"
         fi
 
-        local step_start; step_start="$(date +%s)"
+        local step_start
+        step_start="$(date +%s)"
         local response
         local http_status=""
         local http_body=""
@@ -762,7 +763,8 @@ process_turn() {
             break
         fi
 
-        local step_elapsed; step_elapsed="$(( $(date +%s) - step_start ))"
+        local step_elapsed
+        step_elapsed="$(($(date +%s) - step_start))"
 
         if ! jq -e 'type == "object"' >/dev/null 2>&1 <<<"$response"; then
             echo -e "\033[1;31m[Error]\033[0m The endpoint returned invalid JSON."
