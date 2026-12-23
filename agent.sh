@@ -586,6 +586,46 @@ trim_context() {
     compact_context 0
 }
 
+estimate_complexity() {
+    local prompt="$1"
+    local wc
+    wc="$(echo "$prompt" | wc -w)"
+    local modify_pat='creat|writ|edit|replac|delet|remov|refactor|implement|fix|build|deploy|install|commit|patch|generat|format|setup|init|clone|merge|push|pull|renam|mov'
+
+    # Short prompt with no modification or technical signals → trivial
+    if [[ "$wc" -le 15 ]] && ! echo "$prompt" | grep -qiE "${modify_pat}|file|code|script|direct|folder|git|test|run|exec"; then
+        echo "trivial"; return
+    fi
+
+    # Long prompt or multiple modification signals → complex
+    local mod_hits
+    mod_hits="$(echo "$prompt" | grep -oiE "$modify_pat" | wc -l || echo 0)"
+    if [[ "${mod_hits:-0}" -ge 2 ]] || [[ "$wc" -gt 50 ]]; then
+        echo "complex"; return
+    fi
+
+    # Ambiguous: single LLM micro-call (20s budget)
+    if [[ -n "${MODEL_NAME:-}" ]]; then
+        local est_payload est_out
+        est_payload="$(jq -nc \
+            --arg m "$MODEL_NAME" \
+            --arg t "$prompt" \
+            '{model:$m,messages:[{role:"user",content:("One word only — trivial, moderate, or complex:\ntrivial = factual / conversational, no workspace needed\nmoderate = read or inspect files only\ncomplex = edit, create, or run commands\n\nTask: "+$t)}],temperature:0.0,stream:false}')"
+        if est_out="$(curl --silent --max-time 20 \
+            -H "Content-Type: application/json" \
+            -d "$est_payload" \
+            "$LOCAL_LLM_API" 2>/dev/null \
+            | jq -r '.choices[0].message.content // empty' \
+            | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"; then
+            [[ "$est_out" == *trivial* ]] && { echo "trivial"; return; }
+            [[ "$est_out" == *complex* ]] && { echo "complex"; return; }
+            [[ "$est_out" == *moderate* ]] && { echo "moderate"; return; }
+        fi
+    fi
+
+    echo "moderate"
+}
+
 save_state
 append_transcript "session_start" "Session loaded"
 
@@ -849,6 +889,44 @@ process_turn() {
         append_transcript "warning" "Reached maximum tool iterations"
     fi
 }
+
+COMPLEXITY="${AGNT_COMPLEXITY:-}"
+if [[ -z "$COMPLEXITY" ]] && [[ ${#POSITIONAL[@]} -gt 0 ]]; then
+    if [[ "$(jq 'length' <<<"$MESSAGES")" -le 1 ]]; then
+        [[ "$RESULT_ONLY" == "0" ]] && echo -e "\033[1;30m[checking task complexity...]\033[0m"
+        COMPLEXITY="$(estimate_complexity "$(printf '%s ' "${POSITIONAL[@]}")")"
+    else
+        COMPLEXITY="complex"
+    fi
+fi
+COMPLEXITY="${COMPLEXITY:-complex}"
+
+if [[ "$RESULT_ONLY" == "0" ]] && [[ ${#POSITIONAL[@]} -gt 0 ]]; then
+    mode_desc=""
+    case "$COMPLEXITY" in
+        trivial)  mode_desc="direct answer, no tools" ;;
+        moderate) mode_desc="inspect tools, up to 5 steps" ;;
+        *)        mode_desc="full tools, up to $MAX_ITERATIONS steps" ;;
+    esac
+    echo -e "\033[1;34m[complexity: $COMPLEXITY | $mode_desc]\033[0m"
+fi
+
+case "$COMPLEXITY" in
+    trivial)
+        SYSTEM_PROMPT="You are a helpful assistant. Reply directly in plain text without tool calls."
+        TOOLS='[]'
+        MAX_ITERATIONS=1
+        MESSAGES="$(jq -c --arg sys "$SYSTEM_PROMPT" '
+            if length > 0 and .[0].role == "system" then .[0].content = $sys
+            else [{role:"system",content:$sys}] + .
+            end
+        ' <<<"$MESSAGES")"
+        ;;
+    moderate)
+        TOOLS="$(jq -c '[.[]|select(.function.name|IN("list_dir","file_read","sys_exec"))]' <<<"$TOOLS")"
+        MAX_ITERATIONS=5
+        ;;
+esac
 
 if [[ ${#POSITIONAL[@]} -gt 0 ]]; then
     PROMPT="$(printf '%s ' "${POSITIONAL[@]}")"
