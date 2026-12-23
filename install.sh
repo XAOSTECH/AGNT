@@ -985,7 +985,17 @@ else
         elif [[ "$RUNTIME" == "ollama" && "$INSTALL_OLLAMA" == "1" ]]; then
             install_ollama
             if [[ "$PULL_MODEL" == "1" && -n "$OLLAMA_MODEL" ]] && command -v ollama >/dev/null 2>&1; then
-                ollama pull "$OLLAMA_MODEL"
+                if ollama show "$OLLAMA_MODEL" >/dev/null 2>&1; then
+                    echo "Ollama model already present: $OLLAMA_MODEL"
+                else
+                    echo "Pulling Ollama model: $OLLAMA_MODEL"
+                    ollama pull "$OLLAMA_MODEL"
+                    if ! ollama show "$OLLAMA_MODEL" >/dev/null 2>&1; then
+                        echo "Ollama model verification failed after pull: $OLLAMA_MODEL" >&2
+                        exit 1
+                    fi
+                    echo "Ollama model verified: $OLLAMA_MODEL"
+                fi
             fi
         fi
     fi
