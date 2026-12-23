@@ -211,6 +211,8 @@ rm -f -- "$CHAT_MODELS_FILE.agnt-template"
 jq -n \
     --arg workspace "$WORKSPACE" \
     --arg mcp_server "$AGNT_DIR/mcp_server.sh" \
+    --arg api_url "$CHAT_URL" \
+    --arg model "$MODEL" \
     '{
       mcpServers:{
         agnt:{
@@ -220,7 +222,11 @@ jq -n \
           cwd:$workspace,
           env:{
             AGNT_WORKSPACE:$workspace,
-            AGNT_APPROVAL_MODE:"ask"
+            AGNT_APPROVAL_MODE:"ask",
+            AGNT_RUNTIME:"ollama",
+            AGNT_API_URL:$api_url,
+            AGNT_MODEL_NAME:$model,
+            AGNT_OLLAMA_MODEL:$model
           },
           tools:["*"]
         }
