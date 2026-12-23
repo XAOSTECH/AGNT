@@ -766,9 +766,49 @@ install_ollama() {
         return 0
     fi
     if [[ "$DRY_RUN" == "1" ]]; then
+        if ! command -v curl >/dev/null 2>&1 || ! command -v zstd >/dev/null 2>&1; then
+            if command -v apt-get >/dev/null 2>&1; then
+                echo "+ apt-get update"
+                echo "+ apt-get install -y curl zstd tar ca-certificates"
+            elif command -v dnf >/dev/null 2>&1; then
+                echo "+ dnf install -y curl zstd tar ca-certificates"
+            elif command -v pacman >/dev/null 2>&1; then
+                echo "+ pacman -S --needed --noconfirm curl zstd tar ca-certificates"
+            elif command -v zypper >/dev/null 2>&1; then
+                echo "+ zypper install -y curl zstd tar ca-certificates"
+            elif command -v apk >/dev/null 2>&1; then
+                echo "+ apk add curl zstd tar ca-certificates"
+            fi
+        fi
         echo "+ curl -fsSL https://ollama.com/install.sh | sh"
         return 0
     fi
+
+    if ! command -v curl >/dev/null 2>&1 || ! command -v zstd >/dev/null 2>&1; then
+        echo "Installing Ollama host prerequisites: curl and zstd."
+        if command -v apt-get >/dev/null 2>&1; then
+            run_privileged apt-get update
+            run_privileged apt-get install -y curl zstd tar ca-certificates
+        elif command -v dnf >/dev/null 2>&1; then
+            run_privileged dnf install -y curl zstd tar ca-certificates
+        elif command -v pacman >/dev/null 2>&1; then
+            run_privileged pacman -S --needed --noconfirm curl zstd tar ca-certificates
+        elif command -v zypper >/dev/null 2>&1; then
+            run_privileged zypper install -y curl zstd tar ca-certificates
+        elif command -v apk >/dev/null 2>&1; then
+            run_privileged apk add curl zstd tar ca-certificates
+        else
+            echo "No supported package manager was detected." >&2
+            echo "Install curl and zstd, then rerun the Ollama installer." >&2
+            return 1
+        fi
+    fi
+
+    if ! command -v curl >/dev/null 2>&1 || ! command -v zstd >/dev/null 2>&1; then
+        echo "Ollama host prerequisites are still missing." >&2
+        return 1
+    fi
+
     curl -fsSL https://ollama.com/install.sh | sh
 }
 
