@@ -272,6 +272,8 @@ workspace_mount_matches() {
         mounted_source="$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/workspace"}}{{.Source}}{{end}}{{end}}' "$CONTAINER_NAME" 2>/dev/null || true)"
     fi
     [[ -n "$mounted_source" ]] || return 1
+    mounted_source="${mounted_source%%:*}"
+    mounted_source="${mounted_source%%:*}"
     mounted_source="$(cd -- "$mounted_source" 2>/dev/null && pwd -P || printf '%s' "$mounted_source")"
     [[ "$mounted_source" == "$workspace_real" ]]
 }
@@ -388,6 +390,11 @@ install_cached_ollama_runtime() {
     "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" \
         bash --noprofile --norc -c \
         "sha256sum -c '$archive_sha' >/dev/null"
+
+    if "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" test -x /usr/local/bin/ollama >/dev/null 2>&1; then
+        echo "[agnt-host] Ollama runtime already installed; reuse cached archive"
+        return 0
+    fi
 
     echo "[agnt-host] extracting cached Ollama runtime"
     "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" \
@@ -535,7 +542,6 @@ prune_stale_runner_storage() {
             podman rm -f "$stale" >/dev/null 2>&1 || true
             echo "[agnt] removed stale container: $stale"
         done
-        podman image prune --force >/dev/null 2>&1 || true
     else
         mapfile -t stale < <(
             docker ps -a --format '{{.Names}}' 2>/dev/null \
@@ -547,7 +553,6 @@ prune_stale_runner_storage() {
             docker rm -f "$stale" >/dev/null 2>&1 || true
             echo "[agnt] removed stale container: $stale"
         done
-        docker image prune --force >/dev/null 2>&1 || true
     fi
 }
 
@@ -691,6 +696,12 @@ mkdir -p -- \
     "$CACHE_DIR" \
     "$SESSIONS_DIR"
 
+chmod u+rwx,g+rwx,o-rwx "$SESSIONS_DIR" 2>/dev/null || true
+
+if [[ -n "$SESSIONS_DIR" ]]; then
+    chmod u+rwx,g+rwx,o-rwx "$SESSIONS_DIR" 2>/dev/null || true
+fi
+
 if [[ -n "$WORKSPACE" ]]; then
     if [[ ! -d "$WORKSPACE" ]]; then
         echo "Runner workspace not found: $WORKSPACE" >&2
@@ -816,6 +827,30 @@ else
         "${RUNNER_ENV_ARGS[@]}" \
         "$CONTAINER_IMAGE" \
         tail -f /dev/null
+fi
+
+if container_running; then
+    "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" \
+        bash --noprofile --norc -c \
+        'mkdir -p /opt/agnt/sessions &&
+         chown -R 1000:1000 /opt/agnt/sessions &&
+         chmod -R u+rwX,g+rwX,o-rwx /opt/agnt/sessions'
+fi
+
+if container_running; then
+    "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" \
+        bash --noprofile --norc -c \
+        'mkdir -p /opt/agnt/sessions &&
+         chown -R 1000:1000 /opt/agnt/sessions &&
+         chmod -R u+rwX,g+rwX,o-rwx /opt/agnt/sessions'
+fi
+
+if container_running; then
+    "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" \
+        bash --noprofile --norc -c \
+        'mkdir -p /opt/agnt/sessions &&
+         chown -R 1000:1000 /opt/agnt/sessions &&
+         chmod -R u+rwX,g+rwX,o-rwx /opt/agnt/sessions'
 fi
 
 SETUP_REQUESTED=0
