@@ -38,6 +38,8 @@ Options:
   --build-llama
   --rebuild-llama
   --install-ollama
+  --pull-model
+  --replace-runtime
   --container-runtime podman|docker
   --container-image IMAGE
   --pull-image
@@ -50,12 +52,11 @@ Options:
 Examples:
   ./install.sh --runtime llama --mode host --install-build-deps --build-llama
   ./install.sh --runtime ollama --mode host --install-ollama
-  ./install.sh --runtime llama --mode container --container-runtime podman --container-smoke
-  ./install.sh --runtime llama --mode container --container-runtime podman --start-inference
-  ./install.sh --runtime llama --mode both --install-build-deps --build-llama
+  ./install.sh --runtime llama --mode container --container-runtime podman
+  ./install.sh --runtime ollama --mode container --container-runtime podman
   ./install.sh --runtime openai --api-url http://127.0.0.1:1234/v1/chat/completions
 
-No model is downloaded or pulled by this script.
+Model downloads require --pull-model for Ollama. llama.cpp GGUF files remain manual.
 EOF
 }
 
@@ -73,6 +74,8 @@ UPDATE_LLAMA=0
 BUILD_LLAMA=0
 REBUILD_LLAMA=0
 INSTALL_OLLAMA=0
+PULL_MODEL="${AGNT_PULL_MODEL:-0}"
+REPLACE_RUNTIME=0
 CONTAINER_RUNTIME="${AGNT_CONTAINER_RUNTIME:-}"
 CONTAINER_IMAGE="${AGNT_CONTAINER_IMAGE:-devcontrol/dev-tools:latest}"
 PULL_IMAGE=0
@@ -88,6 +91,11 @@ if [[ -f "$REPO_CONFIG" ]]; then
     # shellcheck disable=SC1090
     source "$REPO_CONFIG"
 fi
+
+PREVIOUS_RUNTIME="${AGNT_RUNTIME:-}"
+PREVIOUS_MODE="${AGNT_MODE:-}"
+RUNTIME="${RUNTIME:-${AGNT_RUNTIME:-}}"
+MODE="${MODE:-${AGNT_MODE:-}}"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -183,6 +191,14 @@ while [[ $# -gt 0 ]]; do
             ;;
         --install-ollama)
             INSTALL_OLLAMA=1
+            shift
+            ;;
+        --pull-model)
+            PULL_MODEL=1
+            shift
+            ;;
+        --replace-runtime)
+            REPLACE_RUNTIME=1
             shift
             ;;
         --container-runtime)
@@ -306,6 +322,28 @@ case "$RUNTIME" in
         ;;
 esac
 
+if [[ "$RUNTIME" == "ollama" && -z "$OLLAMA_MODEL" && "$INTERACTIVE" == "1" && -t 0 ]]; then
+    read -r -p "Ollama model name [leave blank to use the host model store]: " ollama_model_choice
+    OLLAMA_MODEL="${ollama_model_choice:-}"
+fi
+
+if [[ "$RUNTIME" == "llama" && -z "$MODEL" && "$INTERACTIVE" == "1" && -t 0 ]]; then
+    mapfile -d '' llama_model_files < <(
+        find "${AGNT_MODELS_DIR:-$AGNT_DIR/models}" -maxdepth 1 -type f -name '*.gguf' -print0 2>/dev/null | sort -z
+    )
+    if [[ ${#llama_model_files[@]} -gt 0 ]]; then
+        echo "Available llama.cpp models:"
+        for model_index in "${!llama_model_files[@]}"; do
+            printf '  %d) %s\n' "$((model_index + 1))" "$(basename -- "${llama_model_files[$model_index]}")"
+        done
+        read -r -p "Model [1]: " llama_model_choice
+        llama_model_index=$(( ${llama_model_choice:-1} - 1 ))
+        if [[ $llama_model_index -ge 0 && $llama_model_index -lt ${#llama_model_files[@]} ]]; then
+            MODEL="${llama_model_files[$llama_model_index]}"
+        fi
+    fi
+fi
+
 DETECTED_CONTAINER_RUNTIME=""
 if [[ -z "$CONTAINER_RUNTIME" ]]; then
     DETECTED_CONTAINER_RUNTIME="$(detect_container_runtime 2>/dev/null || true)"
@@ -317,7 +355,6 @@ if [[ -z "$MODE" && "$INTERACTIVE" == "1" && -t 0 ]]; then
         echo "Select an installation mode:"
         echo "  1) Container runner, preferred"
         echo "  2) Host runtime"
-        echo "  3) Both host runtime and container runner"
         read -r -p "Mode [1]: " mode_choice
         case "${mode_choice:-1}" in
             1)
@@ -325,9 +362,6 @@ if [[ -z "$MODE" && "$INTERACTIVE" == "1" && -t 0 ]]; then
                 ;;
             2)
                 MODE="host"
-                ;;
-            3)
-                MODE="both"
                 ;;
             *)
                 MODE="container"
@@ -337,7 +371,6 @@ if [[ -z "$MODE" && "$INTERACTIVE" == "1" && -t 0 ]]; then
         echo "Select an installation mode:"
         echo "  1) Host runtime"
         echo "  2) Container runner"
-        echo "  3) Both host runtime and container runner"
         read -r -p "Mode [1]: " mode_choice
         case "${mode_choice:-1}" in
             1)
@@ -345,9 +378,6 @@ if [[ -z "$MODE" && "$INTERACTIVE" == "1" && -t 0 ]]; then
                 ;;
             2)
                 MODE="container"
-                ;;
-            3)
-                MODE="both"
                 ;;
             *)
                 MODE="host"
@@ -379,6 +409,63 @@ if [[ "$MODE" == "auto" ]]; then
     else
         MODE="host"
     fi
+fi
+
+if [[ "$MODE" == "container" || "$MODE" == "both" ]] &&
+    [[ "$RUNTIME" == "llama" || "$RUNTIME" == "ollama" || "$RUNTIME" == "openai" ]]; then
+    START_INFERENCE=1
+fi
+
+if [[ "$MODE" == "container" || "$MODE" == "both" ]] &&
+    [[ "$RUNTIME" == "llama" ]]; then
+    BUILD_LLAMA=1
+fi
+
+if [[ "$MODE" == "container" || "$MODE" == "both" ]] &&
+    [[ "$RUNTIME" == "ollama" ]]; then
+    INSTALL_OLLAMA=1
+fi
+
+if [[ "$RUNTIME" == "ollama" && "$MODE" == "container" && "$INTERACTIVE" == "1" && -t 0 ]]; then
+    read -r -p "Install Ollama inside agnt-host? [Y/n]: " ollama_container_choice
+    case "${ollama_container_choice:-Y}" in
+        [Yy]*)
+            INSTALL_OLLAMA=1
+            ;;
+        *)
+            INSTALL_OLLAMA=0
+            ;;
+    esac
+    if [[ -n "$OLLAMA_MODEL" && "$PULL_MODEL" == "0" ]]; then
+        read -r -p "Pull Ollama model now? [y/N]: " ollama_pull_choice
+        case "${ollama_pull_choice:-N}" in
+            [Yy]*)
+                PULL_MODEL=1
+                ;;
+        esac
+    fi
+elif [[ "$RUNTIME" == "llama" && "$MODE" == "container" && "$INTERACTIVE" == "1" && -t 0 ]]; then
+    read -r -p "Build llama.cpp inside agnt-host? [Y/n]: " llama_build_choice
+    case "${llama_build_choice:-Y}" in
+        [Yy]*)
+            BUILD_LLAMA=1
+            CLONE_LLAMA=1
+            ;;
+        *)
+            BUILD_LLAMA=0
+            ;;
+    esac
+fi
+
+if [[ "$INTERACTIVE" == "1" && -t 0 &&
+    ( -n "$PREVIOUS_RUNTIME" || -n "$PREVIOUS_MODE" ) &&
+    ( "$PREVIOUS_RUNTIME" != "$RUNTIME" || "$PREVIOUS_MODE" != "$MODE" ) ]]; then
+    read -r -p "Replace the previous AGNT runtime setup? [Y/n]: " replace_choice
+    case "${replace_choice:-Y}" in
+        [Yy]*)
+            REPLACE_RUNTIME=1
+            ;;
+    esac
 fi
 
 if [[ "$MODE" == "container" || "$MODE" == "both" ]] &&
@@ -436,6 +523,11 @@ if [[ "$MODE" == "container" || "$MODE" == "both" ]] &&
         echo "  ./install.sh --interactive --mode host" >&2
         exit 1
     fi
+fi
+
+if [[ "$RUNTIME" == "openai" && -z "$API_URL" && "$INTERACTIVE" == "1" && -t 0 ]]; then
+    read -r -p "OpenAI-compatible chat-completions URL: " openai_api_choice
+    API_URL="${openai_api_choice:-}"
 fi
 
 if [[ "$RUNTIME" == "openai" && -z "$API_URL" ]]; then
@@ -513,6 +605,48 @@ run_privileged() {
         echo "Host package installation requires an interactive terminal or an askpass program." >&2
         echo "Run this command in a host terminal, or set SUDO_ASKPASS to an executable askpass program." >&2
         return 1
+    fi
+}
+
+replace_previous_runtime() {
+    if [[ "$REPLACE_RUNTIME" != "1" ]]; then
+        return 0
+    fi
+
+    echo "Replacing the previous AGNT runtime setup."
+    local -a cleanup_args=()
+
+    if [[ "$PREVIOUS_MODE" == "container" || "$PREVIOUS_MODE" == "both" || "$MODE" == "container" || "$MODE" == "both" ]]; then
+        cleanup_args+=(--remove-agent-container --remove-inference-containers)
+    fi
+
+    if [[ "$PREVIOUS_RUNTIME" == "llama" && "$PREVIOUS_MODE" == "host" ]]; then
+        cleanup_args+=(--remove-host-build --remove-host-source --remove-host-deps)
+    elif [[ "$PREVIOUS_RUNTIME" == "ollama" && "$PREVIOUS_MODE" == "host" ]]; then
+        cleanup_args+=(--remove-host-ollama)
+    fi
+
+    if [[ "$DRY_RUN" == "1" ]]; then
+        cleanup_args+=(--dry-run)
+    fi
+
+    "$SCRIPT_DIR/cleanup.sh" "${cleanup_args[@]}"
+
+    if [[ "$PREVIOUS_RUNTIME" == "llama" && "$PREVIOUS_MODE" == "host" ]] &&
+        command -v ss >/dev/null 2>&1; then
+        local pid
+        mapfile -t listener_pids < <(
+            ss -ltnp 'sport = :9931' 2>/dev/null |
+                sed -n 's/.*pid=\([0-9][0-9]*\).*/\1/p' |
+                sort -u
+        )
+        for pid in "${listener_pids[@]}"; do
+            if [[ "$DRY_RUN" == "1" ]]; then
+                "$SCRIPT_DIR/cleanup.sh" --remove-host-listener "$pid" --dry-run
+            else
+                "$SCRIPT_DIR/cleanup.sh" --remove-host-listener "$pid"
+            fi
+        done
     fi
 }
 
@@ -656,6 +790,7 @@ save_configuration() {
         printf 'export AGNT_CONTAINER_RUNTIME=%q\n' "$CONTAINER_RUNTIME"
         printf 'export AGNT_CONTAINER_IMAGE=%q\n' "$CONTAINER_IMAGE"
         printf 'export AGNT_START_INFERENCE=%q\n' "$START_INFERENCE"
+        printf 'export AGNT_PULL_MODEL=%q\n' "$PULL_MODEL"
     } >"$REPO_CONFIG"
 
     cp -- "$REPO_CONFIG" "$USER_CONFIG"
@@ -682,6 +817,7 @@ if [[ "$CHECK_ONLY" == "1" ]]; then
             ;;
     esac
 else
+    replace_previous_runtime
     if [[ "$MODE" == "host" || "$MODE" == "both" ]]; then
         if [[ "$RUNTIME" == "llama" ]]; then
             if [[ "$INSTALL_BUILD_DEPS" == "1" || "$BUILD_LLAMA" == "1" || "$REBUILD_LLAMA" == "1" || "$CLONE_LLAMA" == "1" ]]; then
@@ -692,6 +828,9 @@ else
             fi
         elif [[ "$RUNTIME" == "ollama" && "$INSTALL_OLLAMA" == "1" ]]; then
             install_ollama
+            if [[ "$PULL_MODEL" == "1" && -n "$OLLAMA_MODEL" ]] && command -v ollama >/dev/null 2>&1; then
+                ollama pull "$OLLAMA_MODEL"
+            fi
         fi
     fi
 
@@ -701,12 +840,28 @@ else
             exit 1
         fi
 
-        if [[ "$START_INFERENCE" == "1" ]] && [[ "$RUNTIME" == "llama" || "$RUNTIME" == "ollama" ]]; then
+        if [[ "$RUNTIME" == "llama" ]]; then
+            if [[ "$DRY_RUN" == "1" ]]; then
+                if [[ ! -d "$AGNT_DIR/llama.cpp/.git" ]]; then
+                    echo "+ git clone https://github.com/ggml-org/llama.cpp $AGNT_DIR/llama.cpp"
+                fi
+            elif [[ ! -d "$AGNT_DIR/llama.cpp/.git" ]]; then
+                git clone https://github.com/ggml-org/llama.cpp "$AGNT_DIR/llama.cpp"
+            elif [[ "$UPDATE_LLAMA" == "1" ]]; then
+                git -C "$AGNT_DIR/llama.cpp" pull --ff-only
+            fi
+        fi
+
+        if [[ "$START_INFERENCE" == "1" ]] &&
+            [[ "$RUNTIME" == "llama" || "$RUNTIME" == "ollama" || "$RUNTIME" == "openai" ]]; then
             INFERENCE_ARGS=(
                 "$RUNTIME"
                 --container-runtime "$CONTAINER_RUNTIME"
                 --image "$CONTAINER_IMAGE"
             )
+            if [[ "$RUNTIME" == "openai" ]]; then
+                INFERENCE_ARGS+=(--api-url "$API_URL")
+            fi
             if [[ "$RUNTIME" == "llama" ]]; then
                 if [[ -n "$MODEL" ]]; then
                     INFERENCE_ARGS+=(--model "$MODEL")
@@ -717,6 +872,12 @@ else
             elif [[ "$RUNTIME" == "ollama" ]]; then
                 if [[ -n "$OLLAMA_MODEL" ]]; then
                     INFERENCE_ARGS+=(--model "$OLLAMA_MODEL")
+                fi
+                if [[ "$INSTALL_OLLAMA" == "1" ]]; then
+                    INFERENCE_ARGS+=(--install-ollama)
+                fi
+                if [[ "$PULL_MODEL" == "1" ]]; then
+                    INFERENCE_ARGS+=(--pull-model)
                 fi
             fi
             if [[ "$PULL_IMAGE" == "1" ]]; then
@@ -734,29 +895,6 @@ else
             "$SCRIPT_DIR/run_inference_container.sh" "${INFERENCE_ARGS[@]}"
         fi
 
-        WORKSPACE_ARGS=(
-            --runtime "$RUNTIME"
-            --api-url "$API_URL"
-            --workspace "$WORKSPACE"
-            --container-runtime "$CONTAINER_RUNTIME"
-            --container-image "$CONTAINER_IMAGE"
-        )
-        if [[ -n "$MODEL" ]]; then
-            WORKSPACE_ARGS+=(--model "$MODEL")
-        fi
-        if [[ "$PULL_IMAGE" == "1" ]]; then
-            WORKSPACE_ARGS+=(--pull-image)
-        fi
-        if [[ "$RECREATE_CONTAINER" == "1" ]]; then
-            WORKSPACE_ARGS+=(--recreate)
-        fi
-        if [[ "$CONTAINER_SMOKE" == "1" ]]; then
-            WORKSPACE_ARGS+=(--smoke)
-        fi
-        if [[ "$DRY_RUN" == "1" ]]; then
-            WORKSPACE_ARGS+=(--dry-run)
-        fi
-        "$SCRIPT_DIR/containerise.sh" "${WORKSPACE_ARGS[@]}"
     fi
 fi
 
@@ -764,13 +902,24 @@ save_configuration
 
 echo
 echo "Next:"
-if [[ "$RUNTIME" == "llama" ]]; then
-    echo "  Start dev-tools workspace: ./containerise.sh --runtime llama --recreate"
-    echo "  Start host runner with the dev-tools image: AGNT_MODEL=<GGUF> ./run_inference_container.sh llama --recreate"
-elif [[ "$RUNTIME" == "ollama" ]]; then
-    echo "  Start dev-tools workspace: ./containerise.sh --runtime ollama --recreate"
-    echo "  Start host runner with the dev-tools image: ./run_inference_container.sh ollama --recreate"
+if [[ "$MODE" == "container" || "$MODE" == "both" ]]; then
+    echo "  Container runner: agnt-host"
+    echo "  Enter the runner: $CONTAINER_RUNTIME exec -it agnt-host bash"
+    echo "  Attach VS Code: Dev Containers: Attach to Running Container -> agnt-host"
+    if [[ "$RUNTIME" == "llama" ]]; then
+        echo "  Endpoint: http://127.0.0.1:9931/v1/chat/completions"
+    elif [[ "$RUNTIME" == "ollama" ]]; then
+        echo "  Endpoint: http://127.0.0.1:11434/v1/chat/completions"
+    else
+        echo "  Endpoint: $API_URL"
+    fi
 else
-    echo "  Start dev-tools workspace: ./containerise.sh --runtime openai --api-url $API_URL --recreate"
+    if [[ "$RUNTIME" == "llama" ]]; then
+        echo "  Start llama.cpp: ./run.sh"
+    elif [[ "$RUNTIME" == "ollama" ]]; then
+        echo "  Start Ollama on the host: ollama serve"
+    else
+        echo "  Use endpoint: $API_URL"
+    fi
 fi
 echo "  Run the agent: ./agent.sh --workspace $WORKSPACE"
