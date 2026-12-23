@@ -1,0 +1,32 @@
+{
+  "name": "AGNT dev-tools workspace",
+  "image": "devcontrol/dev-tools:latest",
+  "remoteUser": "dev-tools",
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspaces/AGNT,type=bind",
+  "workspaceFolder": "/workspaces/AGNT",
+  "runArgs": [
+    "--add-host=host.containers.internal:host-gateway"
+  ],
+  "mounts": [
+    "source=${localWorkspaceFolder}/AGNT/agent.sh,target=/opt/agnt/agent.sh,type=bind,readonly",
+    "source=${localWorkspaceFolder}/AGNT/mcp_server.sh,target=/opt/agnt/mcp_server.sh,type=bind,readonly",
+    "source=${localWorkspaceFolder}/AGNT/sessions,target=/opt/agnt/sessions,type=bind"
+  ],
+  "containerEnv": {
+    "AGNT_DIR": "/opt/agnt",
+    "AGNT_WORKSPACE": "/workspaces/AGNT",
+    "AGNT_RUNTIME": "ollama",
+    "AGNT_API_URL": "http://host.containers.internal:11434/v1/chat/completions"
+  },
+  "customizations": {
+    "vscode": {
+      "settings": {
+        "terminal.integrated.cwd": "/workspaces/AGNT"
+      },
+      "extensions": [
+        "github.copilot",
+        "GitHub.copilot-chat"
+      ]
+    }
+  }
+}

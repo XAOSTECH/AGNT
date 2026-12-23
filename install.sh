@@ -42,6 +42,10 @@ Options:
   --replace-runtime
   --container-runtime podman|docker
   --container-image IMAGE
+  --container-profile dev-tools|ubuntu26.04|cuda|lightweight|host
+  --standalone-image IMAGE
+  --containerfile PATH
+  --cuda-base-image IMAGE
   --pull-image
   --recreate-container
   --start-inference
@@ -78,6 +82,11 @@ PULL_MODEL="${AGNT_PULL_MODEL:-0}"
 REPLACE_RUNTIME=0
 CONTAINER_RUNTIME="${AGNT_CONTAINER_RUNTIME:-}"
 CONTAINER_IMAGE="${AGNT_CONTAINER_IMAGE:-devcontrol/dev-tools:latest}"
+CONTAINER_PROFILE="${AGNT_CONTAINER_PROFILE:-dev-tools}"
+CONTAINER_PROFILE_EXPLICIT=0
+STANDALONE_IMAGE="${AGNT_STANDALONE_IMAGE:-}"
+CONTAINERFILE="${AGNT_CONTAINERFILE:-}"
+CUDA_BASE_IMAGE="${AGNT_CUDA_BASE_IMAGE:-}"
 PULL_IMAGE=0
 RECREATE_CONTAINER=0
 CONTAINER_SMOKE=0
@@ -91,6 +100,15 @@ if [[ -f "$REPO_CONFIG" ]]; then
     # shellcheck disable=SC1090
     source "$REPO_CONFIG"
 fi
+
+AGNT_DIR="$SCRIPT_DIR"
+REPO_CONFIG="$AGNT_DIR/config.env"
+START_INFERENCE="${AGNT_START_INFERENCE:-$START_INFERENCE}"
+PULL_MODEL="${AGNT_PULL_MODEL:-$PULL_MODEL}"
+CONTAINER_PROFILE="${AGNT_CONTAINER_PROFILE:-$CONTAINER_PROFILE}"
+STANDALONE_IMAGE="${AGNT_STANDALONE_IMAGE:-$STANDALONE_IMAGE}"
+CONTAINERFILE="${AGNT_CONTAINERFILE:-$CONTAINERFILE}"
+CUDA_BASE_IMAGE="${AGNT_CUDA_BASE_IMAGE:-$CUDA_BASE_IMAGE}"
 
 PREVIOUS_RUNTIME="${AGNT_RUNTIME:-}"
 PREVIOUS_MODE="${AGNT_MODE:-}"
@@ -209,6 +227,39 @@ while [[ $# -gt 0 ]]; do
             CONTAINER_RUNTIME="$2"
             shift 2
             ;;
+        --container-profile)
+            [[ $# -ge 2 ]] || {
+                echo "install.sh: --container-profile requires dev-tools, ubuntu26.04, cuda, lightweight or host" >&2
+                exit 2
+            }
+            CONTAINER_PROFILE="$2"
+            CONTAINER_PROFILE_EXPLICIT=1
+            shift 2
+            ;;
+        --standalone-image)
+            [[ $# -ge 2 ]] || {
+                echo "install.sh: --standalone-image requires an image name" >&2
+                exit 2
+            }
+            STANDALONE_IMAGE="$2"
+            shift 2
+            ;;
+        --containerfile)
+            [[ $# -ge 2 ]] || {
+                echo "install.sh: --containerfile requires a path" >&2
+                exit 2
+            }
+            CONTAINERFILE="$2"
+            shift 2
+            ;;
+        --cuda-base-image)
+            [[ $# -ge 2 ]] || {
+                echo "install.sh: --cuda-base-image requires an image name" >&2
+                exit 2
+            }
+            CUDA_BASE_IMAGE="$2"
+            shift 2
+            ;;
         --container-image)
             [[ $# -ge 2 ]] || {
                 echo "install.sh: --container-image requires an image name" >&2
@@ -302,6 +353,29 @@ if [[ -z "$RUNTIME" && "$INTERACTIVE" == "1" && -t 0 ]]; then
             ;;
         *)
             RUNTIME="llama"
+            ;;
+    esac
+fi
+
+if [[ "$MODE" == "container" || "$MODE" == "both" ]] &&
+    [[ "$CONTAINER_PROFILE" == "cuda" &&
+       -z "$CUDA_BASE_IMAGE" &&
+       "$INTERACTIVE" == "1" &&
+       -t 0 ]]; then
+    read -r -p "CUDA base image (example: nvidia/cuda:TAG-ubuntu26.04): " cuda_base_choice
+    CUDA_BASE_IMAGE="${cuda_base_choice:-}"
+fi
+
+if [[ "$MODE" == "container" || "$MODE" == "both" ]]; then
+    case "$CONTAINER_PROFILE" in
+        ubuntu26.04)
+            STANDALONE_IMAGE="${STANDALONE_IMAGE:-agnt/ubuntu26.04:latest}"
+            ;;
+        cuda)
+            STANDALONE_IMAGE="${STANDALONE_IMAGE:-agnt/cuda:latest}"
+            ;;
+        lightweight)
+            STANDALONE_IMAGE="${STANDALONE_IMAGE:-agnt/lightweight:latest}"
             ;;
     esac
 fi
@@ -411,7 +485,39 @@ if [[ "$MODE" == "auto" ]]; then
     fi
 fi
 
+if [[ "$MODE" == "container" || "$MODE" == "both" ]] &&
+    [[ "$INTERACTIVE" == "1" && -t 0 && "$CONTAINER_PROFILE_EXPLICIT" == "0" ]]; then
+    echo "Select a container profile:"
+    echo "  1) dev-tools, reuse the existing category image"
+    echo "  2) Ubuntu 26.04 standalone"
+    echo "  3) CUDA standalone"
+    echo "  4) Lightweight Ubuntu 26.04 standalone"
+    echo "  5) Host runtime"
+    read -r -p "Container profile [1]: " container_profile_choice
+    case "${container_profile_choice:-1}" in
+        1)
+            CONTAINER_PROFILE="dev-tools"
+            ;;
+        2)
+            CONTAINER_PROFILE="ubuntu26.04"
+            ;;
+        3)
+            CONTAINER_PROFILE="cuda"
+            ;;
+        4)
+            CONTAINER_PROFILE="lightweight"
+            ;;
+        5)
+            MODE="host"
+            ;;
+        *)
+            CONTAINER_PROFILE="dev-tools"
+            ;;
+    esac
+fi
+
 if [[ "$MODE" == "container" || "$MODE" == "both" ]] \
+    && [[ "$CONTAINER_PROFILE" == "dev-tools" ]] \
     && [[ "$RUNTIME" == "llama" || "$RUNTIME" == "ollama" || "$RUNTIME" == "openai" ]]; then
     START_INFERENCE=1
 fi
@@ -469,6 +575,7 @@ if [[ "$INTERACTIVE" == "1" && -t 0
 fi
 
 if [[ "$MODE" == "container" || "$MODE" == "both" ]] \
+    && [[ "$CONTAINER_PROFILE" == "dev-tools" ]] \
     && [[ -n "$CONTAINER_RUNTIME" ]] \
     && ! local_image_exists "$CONTAINER_RUNTIME" "$CONTAINER_IMAGE"; then
     if [[ "$INTERACTIVE" == "1" && -t 0 && "$DRY_RUN" != "1" ]]; then
@@ -562,7 +669,12 @@ print_status() {
     fi
     if [[ "$MODE" == "container" || "$MODE" == "both" ]]; then
         echo "Container runtime: ${CONTAINER_RUNTIME:-not found}"
-        echo "Workspace image: $CONTAINER_IMAGE"
+        echo "Container profile: $CONTAINER_PROFILE"
+        if [[ "$CONTAINER_PROFILE" == "dev-tools" ]]; then
+            echo "Workspace image: $CONTAINER_IMAGE"
+        else
+            echo "Standalone image: ${STANDALONE_IMAGE:-$CONTAINER_IMAGE}"
+        fi
         if [[ "$START_INFERENCE" == "1" ]]; then
             echo "Host runner image: $CONTAINER_IMAGE"
         fi
@@ -829,6 +941,10 @@ save_configuration() {
         printf 'export AGNT_OLLAMA_MODEL=%q\n' "$OLLAMA_MODEL"
         printf 'export AGNT_CONTAINER_RUNTIME=%q\n' "$CONTAINER_RUNTIME"
         printf 'export AGNT_CONTAINER_IMAGE=%q\n' "$CONTAINER_IMAGE"
+        printf 'export AGNT_CONTAINER_PROFILE=%q\n' "$CONTAINER_PROFILE"
+        printf 'export AGNT_STANDALONE_IMAGE=%q\n' "$STANDALONE_IMAGE"
+        printf 'export AGNT_CONTAINERFILE=%q\n' "$CONTAINERFILE"
+        printf 'export AGNT_CUDA_BASE_IMAGE=%q\n' "$CUDA_BASE_IMAGE"
         printf 'export AGNT_START_INFERENCE=%q\n' "$START_INFERENCE"
         printf 'export AGNT_PULL_MODEL=%q\n' "$PULL_MODEL"
     } >"$REPO_CONFIG"
@@ -894,45 +1010,56 @@ else
 
         if [[ "$START_INFERENCE" == "1" ]] \
             && [[ "$RUNTIME" == "llama" || "$RUNTIME" == "ollama" || "$RUNTIME" == "openai" ]]; then
-            INFERENCE_ARGS=(
+            CONTAINERISE_ARGS=(
                 "$RUNTIME"
+                --profile "$CONTAINER_PROFILE"
                 --container-runtime "$CONTAINER_RUNTIME"
-                --image "$CONTAINER_IMAGE"
+                --container-image "$CONTAINER_IMAGE"
             )
+            if [[ -n "$STANDALONE_IMAGE" ]]; then
+                CONTAINERISE_ARGS+=(--standalone-image "$STANDALONE_IMAGE")
+            fi
+            if [[ -n "$CONTAINERFILE" ]]; then
+                CONTAINERISE_ARGS+=(--containerfile "$CONTAINERFILE")
+            fi
+            if [[ -n "$CUDA_BASE_IMAGE" ]]; then
+                CONTAINERISE_ARGS+=(--cuda-base-image "$CUDA_BASE_IMAGE")
+            fi
             if [[ "$RUNTIME" == "openai" ]]; then
-                INFERENCE_ARGS+=(--api-url "$API_URL")
+                CONTAINERISE_ARGS+=(--api-url "$API_URL")
             fi
             if [[ "$RUNTIME" == "llama" ]]; then
                 if [[ -n "$MODEL" ]]; then
-                    INFERENCE_ARGS+=(--model "$MODEL")
+                    CONTAINERISE_ARGS+=(--model "$MODEL")
                 fi
                 if [[ "$BUILD_LLAMA" == "1" || "$REBUILD_LLAMA" == "1" || "$CLONE_LLAMA" == "1" ]]; then
-                    INFERENCE_ARGS+=(--build-llama)
+                    CONTAINERISE_ARGS+=(--build-llama)
                 fi
             elif [[ "$RUNTIME" == "ollama" ]]; then
                 if [[ -n "$OLLAMA_MODEL" ]]; then
-                    INFERENCE_ARGS+=(--model "$OLLAMA_MODEL")
+                    CONTAINERISE_ARGS+=(--ollama-model "$OLLAMA_MODEL")
                 fi
                 if [[ "$INSTALL_OLLAMA" == "1" ]]; then
-                    INFERENCE_ARGS+=(--install-ollama)
+                    CONTAINERISE_ARGS+=(--install-ollama)
                 fi
                 if [[ "$PULL_MODEL" == "1" ]]; then
-                    INFERENCE_ARGS+=(--pull-model)
+                    CONTAINERISE_ARGS+=(--pull-model)
                 fi
             fi
             if [[ "$PULL_IMAGE" == "1" ]]; then
-                INFERENCE_ARGS+=(--pull-image)
+                CONTAINERISE_ARGS+=(--pull-image)
             fi
             if [[ "$RECREATE_CONTAINER" == "1" ]]; then
-                INFERENCE_ARGS+=(--recreate)
+                CONTAINERISE_ARGS+=(--recreate)
+                CONTAINERISE_ARGS+=(--rebuild-image)
             fi
             if [[ "$CONTAINER_SMOKE" == "1" ]]; then
-                INFERENCE_ARGS+=(--smoke)
+                CONTAINERISE_ARGS+=(--smoke)
             fi
             if [[ "$DRY_RUN" == "1" ]]; then
-                INFERENCE_ARGS+=(--dry-run)
+                CONTAINERISE_ARGS+=(--dry-run)
             fi
-            "$SCRIPT_DIR/run_inference_container.sh" "${INFERENCE_ARGS[@]}"
+            "$SCRIPT_DIR/containerise.sh" "${CONTAINERISE_ARGS[@]}"
         fi
 
     fi
@@ -944,6 +1071,7 @@ echo
 echo "Next:"
 if [[ "$MODE" == "container" || "$MODE" == "both" ]]; then
     echo "  Container runner: agnt-host"
+    echo "  Container profile: $CONTAINER_PROFILE"
     echo "  Enter the runner: $CONTAINER_RUNTIME exec -it agnt-host bash"
     echo "  Attach VS Code: Dev Containers: Attach to Running Container -> agnt-host"
     if [[ "$RUNTIME" == "llama" ]]; then

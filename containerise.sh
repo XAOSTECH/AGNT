@@ -4,7 +4,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 AGNT_DIR="${AGNT_DIR:-$SCRIPT_DIR}"
+TEMPLATE_DIR="$AGNT_DIR/templates"
 USER_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/agnt/config.env"
+REPO_CONFIG="$AGNT_DIR/config.env"
 
 if [[ -f "$USER_CONFIG" ]]; then
     # shellcheck disable=SC1090
@@ -12,75 +14,114 @@ if [[ -f "$USER_CONFIG" ]]; then
 fi
 AGNT_DIR="${AGNT_DIR:-$SCRIPT_DIR}"
 REPO_CONFIG="$AGNT_DIR/config.env"
+TEMPLATE_DIR="$AGNT_DIR/templates"
 if [[ -f "$REPO_CONFIG" ]]; then
     # shellcheck disable=SC1090
     source "$REPO_CONFIG"
 fi
 
+AGNT_DIR="$SCRIPT_DIR"
+REPO_CONFIG="$AGNT_DIR/config.env"
+TEMPLATE_DIR="$AGNT_DIR/templates"
+
 usage() {
     cat <<EOF
 Usage: containerise.sh [options]
 
-Run AGNT in an existing local dev-tools container image.
+Prepare and start the reusable agnt-host runner container.
+This command does not create or manage VS Code workspace containers.
+
+Profiles:
+  dev-tools      Reuse devcontrol/dev-tools:latest
+  ubuntu26.04    Build a standalone Ubuntu 26.04 runner image
+  cuda           Build a CUDA runner from an operator-selected base image
+  lightweight    Build a small Ubuntu 26.04 runner image
+  host           Print the host-runner fallback
 
 Options:
+  --profile dev-tools|ubuntu26.04|cuda|lightweight|host
   --runtime llama|ollama|openai
-  --api-url URL
   --model NAME
-  --workspace PATH
+  --ollama-model NAME
+  --api-url URL
   --container-runtime podman|docker
   --container-image IMAGE
-  --container-name NAME
+  --standalone-image IMAGE
+  --containerfile PATH
+  --cuda-base-image IMAGE
   --pull-image
+  --rebuild-image
   --recreate
-  --start-only
-  --smoke
-  --smoke-agent
+  --build-llama
+  --install-ollama
+  --pull-model
   --check
+  --print-template
   --dry-run
   -h, --help
 
-The launcher creates a workspace or host-runner container from an existing
-dev-tools image. It bind-mounts only AGNT scripts, the workspace and session
-directory. The host runner can use llama.cpp source and models through the
-dedicated run_inference_container.sh launcher.
+Examples:
+  ./containerise.sh --profile dev-tools --runtime ollama --install-ollama --pull-model
+  ./containerise.sh --profile ubuntu26.04 --runtime llama
+  ./containerise.sh --profile cuda --cuda-base-image nvidia/cuda:TAG-ubuntu26.04
+  ./containerise.sh --profile lightweight --runtime ollama --install-ollama
+  ./containerise.sh --profile dev-tools --print-template
 
-The launcher does not pull an image unless --pull-image is explicitly supplied.
+The default priority is the existing dev-tools category image. Standalone
+Containerfiles are operator-readable templates under AGNT/templates/.
 EOF
 }
 
+PROFILE="${AGNT_CONTAINER_PROFILE:-dev-tools}"
 RUNTIME="${AGNT_RUNTIME:-llama}"
+MODEL="${AGNT_MODEL:-}"
+OLLAMA_MODEL="${AGNT_OLLAMA_MODEL:-}"
 API_URL="${AGNT_API_URL:-}"
-MODEL="${AGNT_MODEL_NAME:-${AGNT_MODEL:-${AGNT_OLLAMA_MODEL:-}}}"
-WORKSPACE="${AGNT_WORKSPACE:-$(cd -- "$SCRIPT_DIR/.." 2>/dev/null && pwd -P || pwd -P)}"
 CONTAINER_RUNTIME="${AGNT_CONTAINER_RUNTIME:-}"
 CONTAINER_IMAGE="${AGNT_CONTAINER_IMAGE:-devcontrol/dev-tools:latest}"
-CONTAINER_NAME="${AGNT_CONTAINER_NAME:-agnt-dev-tools}"
-SESSIONS_DIR="${AGNT_SESSIONS_DIR:-$AGNT_DIR/sessions}"
+STANDALONE_IMAGE="${AGNT_STANDALONE_IMAGE:-}"
+CONTAINERFILE="${AGNT_CONTAINERFILE:-}"
+CUDA_BASE_IMAGE="${AGNT_CUDA_BASE_IMAGE:-}"
+PROFILE_EXPLICIT=0
 PULL_IMAGE=0
+REBUILD_IMAGE=0
 RECREATE=0
-START_ONLY=0
-SMOKE=0
-SMOKE_AGENT=0
+BUILD_LLAMA=0
+INSTALL_OLLAMA=0
+PULL_MODEL=0
 CHECK_ONLY=0
+PRINT_TEMPLATE=0
 DRY_RUN=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        llama | llama.cpp)
+            RUNTIME="llama"
+            shift
+            ;;
+        ollama)
+            RUNTIME="ollama"
+            shift
+            ;;
+        openai | openai-compatible)
+            RUNTIME="openai"
+            shift
+            ;;
+        --profile)
+            [[ $# -ge 2 ]] || {
+                echo "containerise.sh: --profile requires dev-tools, ubuntu26.04, cuda, lightweight or host" >&2
+                exit 2
+            }
+            PROFILE="$2"
+            PROFILE_EXPLICIT=1
+            shift 2
+            ;;
         --runtime)
             [[ $# -ge 2 ]] || {
                 echo "containerise.sh: --runtime requires llama, ollama or openai" >&2
                 exit 2
             }
             RUNTIME="$2"
-            shift 2
-            ;;
-        --api-url)
-            [[ $# -ge 2 ]] || {
-                echo "containerise.sh: --api-url requires a URL" >&2
-                exit 2
-            }
-            API_URL="$2"
             shift 2
             ;;
         --model)
@@ -91,12 +132,20 @@ while [[ $# -gt 0 ]]; do
             MODEL="$2"
             shift 2
             ;;
-        --workspace)
+        --ollama-model)
             [[ $# -ge 2 ]] || {
-                echo "containerise.sh: --workspace requires a path" >&2
+                echo "containerise.sh: --ollama-model requires a model name" >&2
                 exit 2
             }
-            WORKSPACE="$2"
+            OLLAMA_MODEL="$2"
+            shift 2
+            ;;
+        --api-url)
+            [[ $# -ge 2 ]] || {
+                echo "containerise.sh: --api-url requires a URL" >&2
+                exit 2
+            }
+            API_URL="$2"
             shift 2
             ;;
         --container-runtime)
@@ -115,37 +164,60 @@ while [[ $# -gt 0 ]]; do
             CONTAINER_IMAGE="$2"
             shift 2
             ;;
-        --container-name)
+        --standalone-image)
             [[ $# -ge 2 ]] || {
-                echo "containerise.sh: --container-name requires a name" >&2
+                echo "containerise.sh: --standalone-image requires an image name" >&2
                 exit 2
             }
-            CONTAINER_NAME="$2"
+            STANDALONE_IMAGE="$2"
+            shift 2
+            ;;
+        --containerfile)
+            [[ $# -ge 2 ]] || {
+                echo "containerise.sh: --containerfile requires a path" >&2
+                exit 2
+            }
+            CONTAINERFILE="$2"
+            shift 2
+            ;;
+        --cuda-base-image)
+            [[ $# -ge 2 ]] || {
+                echo "containerise.sh: --cuda-base-image requires an image name" >&2
+                exit 2
+            }
+            CUDA_BASE_IMAGE="$2"
             shift 2
             ;;
         --pull-image)
             PULL_IMAGE=1
             shift
             ;;
+        --rebuild-image)
+            REBUILD_IMAGE=1
+            shift
+            ;;
         --recreate)
             RECREATE=1
             shift
             ;;
-        --start-only)
-            START_ONLY=1
+        --build-llama)
+            BUILD_LLAMA=1
             shift
             ;;
-        --smoke)
-            SMOKE=1
+        --install-ollama)
+            INSTALL_OLLAMA=1
             shift
             ;;
-        --smoke-agent)
-            SMOKE=1
-            SMOKE_AGENT=1
+        --pull-model)
+            PULL_MODEL=1
             shift
             ;;
         --check)
             CHECK_ONLY=1
+            shift
+            ;;
+        --print-template)
+            PRINT_TEMPLATE=1
             shift
             ;;
         --dry-run)
@@ -163,6 +235,92 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+if [[ "$PROFILE_EXPLICIT" == "0" && "$DRY_RUN" != "1" && -t 0 ]]; then
+    echo "Select a container profile:"
+    echo "  1) dev-tools, reuse devcontrol/dev-tools:latest"
+    echo "  2) Ubuntu 26.04 standalone"
+    echo "  3) CUDA standalone"
+    echo "  4) Lightweight Ubuntu 26.04 standalone"
+    echo "  5) Host runner fallback"
+    read -r -p "Container profile [1]: " profile_choice
+    case "${profile_choice:-1}" in
+        1)
+            PROFILE="dev-tools"
+            ;;
+        2)
+            PROFILE="ubuntu26.04"
+            ;;
+        3)
+            PROFILE="cuda"
+            ;;
+        4)
+            PROFILE="lightweight"
+            ;;
+        5)
+            PROFILE="host"
+            ;;
+        *)
+            PROFILE="dev-tools"
+            ;;
+    esac
+fi
+
+case "$PROFILE" in
+    dev-tools)
+        STANDALONE_IMAGE=""
+        CONTAINER_IMAGE="${AGNT_CONTAINER_IMAGE:-devcontrol/dev-tools:latest}"
+        ;;
+    ubuntu26.04 | ubuntu)
+        PROFILE="ubuntu26.04"
+        STANDALONE_IMAGE="${STANDALONE_IMAGE:-agnt/ubuntu26.04:latest}"
+        CONTAINER_IMAGE="$STANDALONE_IMAGE"
+        CONTAINERFILE="${CONTAINERFILE:-$TEMPLATE_DIR/ubuntu26.04.Containerfile}"
+        ;;
+    cuda | ubuntu-cuda | ubuntu26.04-cuda)
+        PROFILE="cuda"
+        STANDALONE_IMAGE="${STANDALONE_IMAGE:-agnt/cuda:latest}"
+        CONTAINER_IMAGE="$STANDALONE_IMAGE"
+        CONTAINERFILE="${CONTAINERFILE:-$TEMPLATE_DIR/cuda.Containerfile}"
+        ;;
+    lightweight)
+        STANDALONE_IMAGE="${STANDALONE_IMAGE:-agnt/lightweight:latest}"
+        CONTAINER_IMAGE="$STANDALONE_IMAGE"
+        CONTAINERFILE="${CONTAINERFILE:-$TEMPLATE_DIR/lightweight.Containerfile}"
+        ;;
+    host)
+        echo "Host runner fallback:"
+        echo "  ./install.sh --runtime ${RUNTIME:-llama} --mode host"
+        echo "Container setup is not required."
+        exit 0
+        ;;
+    *)
+        echo "Unknown container profile: $PROFILE" >&2
+        exit 2
+        ;;
+esac
+
+if [[ "$PROFILE" == "cuda" && -z "$CUDA_BASE_IMAGE" && -t 0 && "$DRY_RUN" != "1" ]]; then
+    read -r -p "CUDA base image (operator-selected): " cuda_base_choice
+    CUDA_BASE_IMAGE="${cuda_base_choice:-}"
+fi
+
+if [[ "$PRINT_TEMPLATE" == "1" ]]; then
+    case "$PROFILE" in
+        dev-tools)
+            cat "$TEMPLATE_DIR/dev-tools.devcontainer.json.example"
+            ;;
+        *)
+            if [[ -f "$CONTAINERFILE" ]]; then
+                cat "$CONTAINERFILE"
+            else
+                echo "Containerfile not found: $CONTAINERFILE" >&2
+                exit 1
+            fi
+            ;;
+    esac
+    exit 0
+fi
 
 case "$RUNTIME" in
     llama | llama.cpp)
@@ -184,24 +342,16 @@ if [[ -z "$CONTAINER_RUNTIME" ]]; then
         CONTAINER_RUNTIME="podman"
     elif command -v docker >/dev/null 2>&1; then
         CONTAINER_RUNTIME="docker"
+    elif [[ "$DRY_RUN" == "1" ]]; then
+        CONTAINER_RUNTIME="podman"
     else
         echo "Neither Podman nor Docker was found." >&2
         exit 1
     fi
-elif ! command -v "$CONTAINER_RUNTIME" >/dev/null 2>&1; then
-    if [[ "$DRY_RUN" == "1" ]]; then
-        :
-    else
-        echo "Container runtime was not found: $CONTAINER_RUNTIME" >&2
-        exit 1
-    fi
+elif ! command -v "$CONTAINER_RUNTIME" >/dev/null 2>&1 && [[ "$DRY_RUN" != "1" ]]; then
+    echo "Container runtime was not found: $CONTAINER_RUNTIME" >&2
+    exit 1
 fi
-
-if [[ ! -d "$WORKSPACE" ]]; then
-    echo "Workspace not found: $WORKSPACE" >&2
-    exit 2
-fi
-WORKSPACE="$(cd -- "$WORKSPACE" && pwd -P)"
 
 image_exists() {
     if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
@@ -211,251 +361,149 @@ image_exists() {
     fi
 }
 
-container_exists() {
-    if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
-        podman container exists "$CONTAINER_NAME" >/dev/null 2>&1
-    else
-        docker container inspect "$CONTAINER_NAME" >/dev/null 2>&1
-    fi
+print_template() {
+    case "$PROFILE" in
+        dev-tools)
+            cat "$TEMPLATE_DIR/dev-tools.devcontainer.json.example"
+            ;;
+        *)
+            if [[ -f "$CONTAINERFILE" ]]; then
+                cat "$CONTAINERFILE"
+            else
+                echo "Containerfile not found: $CONTAINERFILE" >&2
+                return 1
+            fi
+            ;;
+    esac
 }
 
-container_running() {
-    if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
-        [[ "$(podman inspect --format '{{.State.Status}}' "$CONTAINER_NAME" 2>/dev/null)" == "running" ]]
-    else
-        [[ "$(docker inspect --format '{{.State.Status}}' "$CONTAINER_NAME" 2>/dev/null)" == "running" ]]
-    fi
-}
-
-if [[ "$RUNTIME" == "llama" ]]; then
-    if [[ -z "$API_URL" ]]; then
-        if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
-            API_URL="http://host.containers.internal:9931/v1/chat/completions"
-        else
-            API_URL="http://host.docker.internal:9931/v1/chat/completions"
-        fi
-    fi
-elif [[ "$RUNTIME" == "ollama" ]]; then
-    if [[ -z "$API_URL" ]]; then
-        if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
-            API_URL="http://host.containers.internal:11434/v1/chat/completions"
-        else
-            API_URL="http://host.docker.internal:11434/v1/chat/completions"
-        fi
-    fi
+if [[ "$PRINT_TEMPLATE" == "1" ]]; then
+    print_template
+    exit 0
 fi
 
-if [[ "$RUNTIME" == "llama" || "$RUNTIME" == "ollama" ]]; then
-    if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
-        API_URL="${API_URL/127.0.0.1/host.containers.internal}"
-        API_URL="${API_URL/localhost/host.containers.internal}"
-    else
-        API_URL="${API_URL/127.0.0.1/host.docker.internal}"
-        API_URL="${API_URL/localhost/host.docker.internal}"
-    fi
-fi
-
-if [[ "$RUNTIME" == "openai" && -z "$API_URL" ]]; then
-    echo "OpenAI-compatible runtime requires --api-url." >&2
-    exit 2
-fi
-
-echo "AGNT directory: $AGNT_DIR"
-echo "Runtime: $RUNTIME"
-echo "API URL: $API_URL"
-echo "Workspace: $WORKSPACE"
-echo "Container runtime: $CONTAINER_RUNTIME"
+echo "Container profile: $PROFILE"
 echo "Container image: $CONTAINER_IMAGE"
-echo "Container name: $CONTAINER_NAME"
+echo "Container runtime: $CONTAINER_RUNTIME"
+echo "Inference runtime: $RUNTIME"
 
-if [[ "$PULL_IMAGE" == "1" ]]; then
-    if [[ "$DRY_RUN" == "1" ]]; then
-        echo "+ $CONTAINER_RUNTIME pull $CONTAINER_IMAGE"
-    else
-        echo "Pulling explicitly requested container image: $CONTAINER_IMAGE"
-        "$CONTAINER_RUNTIME" pull "$CONTAINER_IMAGE"
+if [[ "$PROFILE" == "dev-tools" ]]; then
+    if [[ "$DRY_RUN" != "1" && "$PULL_IMAGE" != "1" ]] && ! image_exists; then
+        if [[ -t 0 ]]; then
+            echo "The existing dev-tools category image is not available: $CONTAINER_IMAGE"
+            echo "  1) Create or reuse it with dev-control"
+            echo "  2) Use host runner fallback"
+            echo "  3) Cancel"
+            read -r -p "Fallback [1]: " devtools_choice
+            case "${devtools_choice:-1}" in
+                1)
+                    echo "Create it with dev-control:"
+                    echo "  dc contain --base --dev-tools --defaults"
+                    echo "  dc contain --img --dev-tools"
+                    exit 0
+                    ;;
+                2)
+                    echo "Host runner fallback:"
+                    echo "  ./install.sh --runtime $RUNTIME --mode host"
+                    exit 0
+                    ;;
+                *)
+                    echo "Container setup cancelled."
+                    exit 0
+                    ;;
+            esac
+        else
+            echo "The existing dev-tools category image is not available: $CONTAINER_IMAGE" >&2
+            echo "Create or reuse it with dev-control:" >&2
+            echo "  dc contain --base --dev-tools --defaults" >&2
+            echo "  dc contain --img --dev-tools" >&2
+            echo "Or use the host fallback:" >&2
+            echo "  ./install.sh --runtime $RUNTIME --mode host" >&2
+            exit 1
+        fi
     fi
-fi
-
-if [[ "$PULL_IMAGE" != "1" && "$DRY_RUN" != "1" ]] && ! image_exists; then
-    if [[ -t 0 ]]; then
-        echo "The dev-tools category image is not available locally:"
-        echo "  $CONTAINER_IMAGE"
-        echo "  1) Reuse or create it with dev-control"
-        echo "  2) Use host setup instead"
-        echo "  3) Cancel"
-        read -r -p "Fallback [1]: " fallback_choice
-        case "${fallback_choice:-1}" in
-            1)
-                echo "Create the dev-tools image with dev-control:"
-                echo "  dc-contain --base --dev-tools --defaults"
-                echo "  dc-contain --img --dev-tools"
-                exit 0
-                ;;
-            2)
-                echo "Use the host fallback:"
-                echo "  ./install.sh --interactive --mode host"
-                echo "WARNING: host mode changes host packages or services."
-                echo "Undo host build cleanup with: ./cleanup.sh --remove-host-deps --remove-mcp-config"
-                exit 0
-                ;;
-            *)
-                echo "Container setup cancelled."
-                exit 0
-                ;;
-        esac
+else
+    if [[ "$PROFILE" == "cuda" ]] && [[ -z "$CUDA_BASE_IMAGE" ]]; then
+        if [[ "$DRY_RUN" == "1" ]]; then
+            echo "+ CUDA base image required: use --cuda-base-image IMAGE"
+        else
+            echo "The CUDA profile requires an operator-selected base image." >&2
+            echo "Re-run with --cuda-base-image IMAGE." >&2
+            exit 2
+        fi
     fi
-fi
 
-if [[ "$CHECK_ONLY" == "1" ]]; then
-    if image_exists; then
-        echo "Image: locally available"
-    else
-        echo "Image: not found locally"
+    if [[ ! -f "$CONTAINERFILE" ]]; then
+        echo "Standalone Containerfile not found: $CONTAINERFILE" >&2
         exit 1
     fi
-    if container_exists; then
-        if container_running; then
-            echo "Container: running"
+
+    if [[ "$DRY_RUN" == "1" ]]; then
+        echo "+ build image: $CONTAINER_IMAGE"
+        echo "+ containerfile: $CONTAINERFILE"
+        if [[ "$PROFILE" == "cuda" ]]; then
+            echo "+ build argument: CUDA_BASE_IMAGE=$CUDA_BASE_IMAGE"
+        fi
+    elif [[ "$REBUILD_IMAGE" == "1" || ! image_exists ]]; then
+        echo "[agnt] building standalone image: $CONTAINER_IMAGE"
+        echo "[agnt] containerfile: $CONTAINERFILE"
+        if [[ "$PROFILE" == "cuda" ]]; then
+            echo "[agnt] CUDA base image: $CUDA_BASE_IMAGE"
+            "$CONTAINER_RUNTIME" build \
+                --file "$CONTAINERFILE" \
+                --build-arg "CUDA_BASE_IMAGE=$CUDA_BASE_IMAGE" \
+                --tag "$CONTAINER_IMAGE" \
+                "$AGNT_DIR"
         else
-            echo "Container: exists but is not running"
+            "$CONTAINER_RUNTIME" build \
+                --file "$CONTAINERFILE" \
+                --tag "$CONTAINER_IMAGE" \
+                "$AGNT_DIR"
         fi
     else
-        echo "Container: not created"
+        echo "[agnt] reusing standalone image: $CONTAINER_IMAGE"
     fi
-    exit 0
+fi
+
+RUNNER_ARGS=(
+    "$RUNTIME"
+    --container-runtime "$CONTAINER_RUNTIME"
+    --image "$CONTAINER_IMAGE"
+)
+if [[ -n "$MODEL" ]]; then
+    RUNNER_ARGS+=(--model "$MODEL")
+fi
+if [[ -n "$OLLAMA_MODEL" ]]; then
+    RUNNER_ARGS+=(--model "$OLLAMA_MODEL")
+fi
+if [[ -n "$API_URL" ]]; then
+    RUNNER_ARGS+=(--api-url "$API_URL")
+fi
+if [[ "$PULL_IMAGE" == "1" && "$PROFILE" == "dev-tools" ]]; then
+    RUNNER_ARGS+=(--pull-image)
+fi
+if [[ "$RECREATE" == "1" ]]; then
+    RUNNER_ARGS+=(--recreate)
+fi
+if [[ "$BUILD_LLAMA" == "1" ]]; then
+    RUNNER_ARGS+=(--build-llama)
+fi
+if [[ "$INSTALL_OLLAMA" == "1" ]]; then
+    RUNNER_ARGS+=(--install-ollama)
+fi
+if [[ "$PULL_MODEL" == "1" ]]; then
+    RUNNER_ARGS+=(--pull-model)
+fi
+if [[ "$DRY_RUN" == "1" ]]; then
+    RUNNER_ARGS+=(--dry-run)
+fi
+if [[ "$CHECK_ONLY" == "1" ]]; then
+    RUNNER_ARGS+=(--check)
 fi
 
 if [[ "$DRY_RUN" == "1" ]]; then
-    echo "+ image check: $CONTAINER_IMAGE"
-    echo "+ bind: $AGNT_DIR/agent.sh:/opt/agnt/agent.sh:ro"
-    echo "+ bind: $AGNT_DIR/mcp_server.sh:/opt/agnt/mcp_server.sh:ro"
-    echo "+ bind: $WORKSPACE:/workspaces/AGNT:rw"
-    echo "+ bind: $SESSIONS_DIR:/opt/agnt/sessions:rw"
-    echo "+ environment: AGNT_RUNTIME=$RUNTIME AGNT_API_URL=$API_URL"
+    echo "+ start/reuse runner: agnt-host"
     exit 0
 fi
 
-mkdir -p -- "$SESSIONS_DIR" 2>/dev/null || {
-    echo "Cannot prepare sessions directory: $SESSIONS_DIR" >&2
-    exit 1
-}
-
-if ! image_exists; then
-    echo "The requested image is not available locally: $CONTAINER_IMAGE" >&2
-    echo "Reuse an existing dev-tools image or pass --pull-image explicitly." >&2
-    echo "No image was pulled automatically." >&2
-    exit 1
-fi
-
-if [[ "$RECREATE" == "1" ]] && container_exists; then
-    echo "Recreating container $CONTAINER_NAME"
-    if container_running; then
-        "$CONTAINER_RUNTIME" stop "$CONTAINER_NAME"
-    fi
-    "$CONTAINER_RUNTIME" rm "$CONTAINER_NAME"
-fi
-
-if container_exists; then
-    if container_running; then
-        echo "Container is already running: $CONTAINER_NAME"
-    else
-        echo "Starting existing container: $CONTAINER_NAME"
-        "$CONTAINER_RUNTIME" start "$CONTAINER_NAME"
-    fi
-elif [[ "$START_ONLY" == "1" ]]; then
-    echo "Container does not exist: $CONTAINER_NAME" >&2
-    exit 1
-else
-    echo "Creating container: $CONTAINER_NAME"
-
-    local_args=()
-    if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
-        local_args+=(
-            --pull=never
-            --userns=keep-id
-            --add-host=host.containers.internal:host-gateway
-        )
-    else
-        local_args+=(
-            --add-host=host.docker.internal:host-gateway
-        )
-    fi
-
-    bind_args=()
-    if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
-        bind_args+=(
-            -v "$AGNT_DIR/agent.sh:/opt/agnt/agent.sh:ro,Z"
-            -v "$AGNT_DIR/mcp_server.sh:/opt/agnt/mcp_server.sh:ro,Z"
-            -v "$WORKSPACE:/workspaces/AGNT:rw,Z"
-            -v "$SESSIONS_DIR:/opt/agnt/sessions:rw,Z"
-            -v "dev-tools-agnt--vscode-server:/home/dev-tools/.vscode-server:rw,Z"
-            -v "dev-tools-agnt--cache:/home/dev-tools/.cache:rw,Z"
-        )
-    else
-        bind_args+=(
-            -v "$AGNT_DIR/agent.sh:/opt/agnt/agent.sh:ro"
-            -v "$AGNT_DIR/mcp_server.sh:/opt/agnt/mcp_server.sh:ro"
-            -v "$WORKSPACE:/workspaces/AGNT:rw"
-            -v "$SESSIONS_DIR:/opt/agnt/sessions:rw"
-            -v "dev-tools-agnt--vscode-server:/home/dev-tools/.vscode-server:rw"
-            -v "dev-tools-agnt--cache:/home/dev-tools/.cache:rw"
-        )
-    fi
-
-    "$CONTAINER_RUNTIME" run -d \
-        --name "$CONTAINER_NAME" \
-        --init \
-        --hostname "$CONTAINER_NAME" \
-        "${local_args[@]}" \
-        "${bind_args[@]}" \
-        --env AGNT_DIR=/opt/agnt \
-        --env AGNT_MCP_SERVER=/opt/agnt/mcp_server.sh \
-        --env AGNT_WORKSPACE=/workspaces/AGNT \
-        --env AGNT_SESSIONS_DIR=/opt/agnt/sessions \
-        --env AGNT_APPROVAL_MODE=ask \
-        --env AGNT_ALLOW_SUBAGENTS=1 \
-        --env AGNT_RUNTIME="$RUNTIME" \
-        --env AGNT_API_URL="$API_URL" \
-        --env LLAMA_API_URL="$API_URL" \
-        "$CONTAINER_IMAGE" \
-        tail -f /dev/null
-fi
-
-if [[ "$SMOKE" == "1" ]]; then
-    echo "Running container endpoint smoke test"
-    if [[ "$RUNTIME" == "llama" ]]; then
-        LLAMA_BASE="${API_URL%/v1/chat/completions}"
-        "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" curl -fsS --max-time 15 "$LLAMA_BASE/health"
-    elif [[ "$RUNTIME" == "ollama" ]]; then
-        OLLAMA_BASE="${API_URL%/v1/chat/completions}"
-        "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" curl -fsS --max-time 15 "$OLLAMA_BASE/api/tags"
-    else
-        echo "OpenAI-compatible smoke test requires an explicit endpoint check."
-        "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" sh -c 'curl --version >/dev/null'
-    fi
-
-    if [[ "$SMOKE_AGENT" == "1" ]]; then
-        echo "Running container AGNT smoke turn"
-        agent_args=(--env AGNT_RESULT_ONLY=1)
-        agent_args+=(--env AGNT_API_URL="$API_URL")
-        agent_args+=(--env AGNT_APPROVAL_MODE=deny)
-        agent_args+=(--env AGNT_ALLOW_SUBAGENTS=0)
-        agent_args+=(--env AGNT_SESSIONS_DIR=/opt/agnt/sessions)
-        if [[ -n "$MODEL" ]]; then
-            agent_args+=(--env AGNT_MODEL_NAME="$MODEL")
-        fi
-        "$CONTAINER_RUNTIME" exec \
-            "${agent_args[@]}" \
-            "$CONTAINER_NAME" \
-            /opt/agnt/agent.sh \
-            --session container-smoke \
-            --workspace /workspaces/AGNT \
-            --result-only \
-            "Reply exactly: CONTAINER_OK"
-    fi
-fi
-
-echo "Container ready: $CONTAINER_NAME"
-echo "Enter the container:"
-echo "  $CONTAINER_RUNTIME exec -it $CONTAINER_NAME bash"
+"$SCRIPT_DIR/run_inference_container.sh" "${RUNNER_ARGS[@]}"
