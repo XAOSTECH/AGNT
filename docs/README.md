@@ -120,18 +120,45 @@ Use Docker instead of Podman where Docker is the available engine:
     --pull-image --recreate-container
 ```
 
-## Attach VS Code to the runner
+## Host CLI chat and external containers
 
-After installation, attach VS Code with `Dev Containers: Attach to Running Container` and select `agnt-host`.
-
-AGNT does not require or edit a project devcontainer. The workspace container is managed by the operator or by dev-control. Attach VS Code chat to `agnt-host` or point the chat provider to the host runner from the existing workspace container.
-
-Enter the runner directly:
+When `AGNT_MODE=container`, host CLI chat runs inside `agnt-host`:
 
 ```bash
-podman exec -it agnt-host bash
-curl -fsS http://127.0.0.1:9931/health
+./agent.sh --workspace /home/user/PRO/AGNT
 ```
+
+The host script starts or reuses `agnt-host`, mounts the selected workspace at `/workspace`, and executes `/opt/agnt/agent.sh` inside the runner. The chat process is containerised even though it is launched from the host terminal.
+
+Manual host check:
+
+```bash
+AGNT_MODE=container ./agent.sh \
+    --workspace /home/user/PRO/AGNT \
+    "Reply exactly: HOST_RUNNER_OK"
+
+podman inspect agnt-host --format '{{range .Mounts}}{{println .Source "=>" .Destination}}{{end}}'
+```
+
+The mount list must include the selected workspace at `/workspace`.
+
+`agnt-host` is not the intended VS Code workspace. An existing or separate workspace container should keep its own VS Code session and reach the runner endpoint through `host.containers.internal`.
+
+Example:
+
+- llama.cpp: `http://host.containers.internal:9931/v1/chat/completions`
+- Ollama: `http://host.containers.internal:11434/v1/chat/completions`
+
+AGNT does not replace or attach to VS Code's Copilot model. The VS Code Chat provider may use a separate local OpenAI-compatible endpoint, while `/opt/agnt/mcp_server.sh` supplies workspace file and shell tools to an MCP-enabled VS Code configuration.
+
+For an external VS Code workspace container, copy the MCP reference:
+
+```bash
+mkdir -p /workspaces/AGNT/.vscode
+cp /opt/agnt/vscode-mcp.json.example /workspaces/AGNT/.vscode/mcp.json
+```
+
+If the template is not mounted inside the workspace container, copy [vscode-mcp.json.example](./templates/vscode-mcp.json.example) from the AGNT checkout. Set `AGNT_WORKSPACE` to the mounted workspace path used by that container.
 
 The installer saves local configuration in `config.env` and `~/.config/agnt/config.env`. Neither file is a credential store. Model GGUF files and Ollama model downloads remain operator-controlled.
 
@@ -172,6 +199,7 @@ dc contain --img --dev-tools
 AGNT also ships operator-readable standalone profiles:
 
 - [dev-tools devcontainer reference](./templates/dev-tools.devcontainer.json.example)
+- [VS Code MCP reference](./templates/vscode-mcp.json.example)
 - [Ubuntu 26.04 Containerfile](./templates/ubuntu26.04.Containerfile)
 - [CUDA Containerfile](./templates/cuda.Containerfile)
 - [Lightweight Containerfile](./templates/lightweight.Containerfile)
@@ -432,6 +460,8 @@ Set `AGNT_APPROVAL_MODE=allow` only when operator approval is deliberately outsi
 ## Container boundary
 
 `agnt-host` reuses `devcontrol/dev-tools:latest` and publishes its inference endpoint on the host loopback. It only mounts AGNT scripts, source and model/cache state required by the selected runtime.
+
+The host CLI wrapper [agent.sh](./agent.sh) re-executes inside `agnt-host` when `AGNT_MODE=container`. It mounts the selected workspace at `/workspace`, and MCP tools operate only inside that mounted workspace.
 
 VS Code integration is optional. The same reusable runner can operate outside VS Code, so Copilot BYOK or provider configuration is not part of AGNT.
 

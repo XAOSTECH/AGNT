@@ -1082,8 +1082,7 @@ echo "Next:"
 if [[ "$MODE" == "container" || "$MODE" == "both" ]]; then
     echo "  Container runner: agnt-host"
     echo "  Container profile: $CONTAINER_PROFILE"
-    echo "  Enter the runner: $CONTAINER_RUNTIME exec -it agnt-host bash"
-    echo "  Attach VS Code: Dev Containers: Attach to Running Container -> agnt-host"
+    echo "  Host CLI chat: ./agent.sh --workspace $WORKSPACE"
     if [[ "$RUNTIME" == "llama" ]]; then
         echo "  Endpoint: http://127.0.0.1:9931/v1/chat/completions"
     elif [[ "$RUNTIME" == "ollama" ]]; then
