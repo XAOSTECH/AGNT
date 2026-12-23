@@ -623,9 +623,15 @@ estimate_complexity() {
             "$LOCAL_LLM_API" 2>/dev/null \
             | jq -r '.choices[0].message.content // empty' \
             | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"; then
-            [[ "$est_out" == *trivial* ]] && { echo "trivial"; return; }
-            [[ "$est_out" == *complex* ]] && { echo "complex"; return; }
-            [[ "$est_out" == *moderate* ]] && { echo "moderate"; return; }
+            [[ "$est_out" == *trivial* ]] && {
+                echo "trivial"; return
+            }
+            [[ "$est_out" == *complex* ]] && {
+                echo "complex"; return
+            }
+            [[ "$est_out" == *moderate* ]] && {
+                echo "moderate"; return
+            }
         fi
     fi
 
@@ -707,7 +713,7 @@ process_turn() {
     while [[ "$iteration" -lt "$MAX_ITERATIONS" ]]; do
         ((iteration += 1))
         if [[ "$RESULT_ONLY" == "0" ]]; then
-            echo -e "\n\033[0;37mThinking (step $iteration/$MAX_ITERATIONS, $(( $(date +%s) - turn_start ))s elapsed)...\033[0m"
+            echo -e "\n\033[0;37mThinking (step $iteration/$MAX_ITERATIONS, $(($(date +%s) - turn_start))s elapsed)...\033[0m"
         fi
 
         trim_context
@@ -906,9 +912,9 @@ COMPLEXITY="${COMPLEXITY:-complex}"
 if [[ "$RESULT_ONLY" == "0" ]] && [[ ${#POSITIONAL[@]} -gt 0 ]]; then
     mode_desc=""
     case "$COMPLEXITY" in
-        trivial)  mode_desc="direct answer, no tools" ;;
+        trivial) mode_desc="direct answer, no tools" ;;
         moderate) mode_desc="inspect tools, up to 5 steps" ;;
-        *)        mode_desc="full tools, up to $MAX_ITERATIONS steps" ;;
+        *) mode_desc="full tools, up to $MAX_ITERATIONS steps" ;;
     esac
     echo -e "\033[1;34m[complexity: $COMPLEXITY | $mode_desc]\033[0m"
 fi
