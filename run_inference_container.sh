@@ -8,6 +8,8 @@ MODELS_DIR="${AGNT_MODELS_DIR:-$AGNT_DIR/models}"
 CACHE_DIR="${AGNT_CACHE_DIR:-$AGNT_DIR/cache}"
 SESSIONS_DIR="${AGNT_SESSIONS_DIR:-$AGNT_DIR/sessions}"
 OLLAMA_MODELS_DIR="${AGNT_OLLAMA_MODELS_DIR:-$AGNT_DIR/models/ollama}"
+OLLAMA_CACHE_DIR="${AGNT_OLLAMA_CACHE_DIR:-$CACHE_DIR/ollama}"
+OLLAMA_ROOT_DIR="${AGNT_OLLAMA_ROOT_DIR:-$AGNT_DIR/runtime/ollama}"
 WORKSPACE="${AGNT_WORKSPACE:-}"
 
 usage() {
@@ -40,6 +42,7 @@ Environment:
   AGNT_CONTAINER_IMAGE     dev-tools category image
   AGNT_MODELS_DIR          Host GGUF directory
   AGNT_OLLAMA_MODELS_DIR   Host Ollama model directory
+  AGNT_OLLAMA_ROOT_DIR     Host Ollama runtime state directory
   AGNT_CACHE_DIR           Host persistent cache directory
   AGNT_CONTAINER_RUNTIME   podman or docker
   AGNT_MODEL               GGUF filename or Ollama model name
@@ -284,6 +287,13 @@ wait_for_health() {
 
 ollama_container_binary() {
     local candidate
+    if [[ -x "$OLLAMA_ROOT_DIR/bin/ollama" ]]; then
+        candidate="$OLLAMA_ROOT_DIR/bin/ollama"
+        if "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" test -x "/usr/local/lib/ollama/bin/ollama" >/dev/null 2>&1; then
+            printf '%s\n' "/usr/local/lib/ollama/bin/ollama"
+            return 0
+        fi
+    fi
     for candidate in /usr/local/bin/ollama /usr/bin/ollama /opt/ollama/bin/ollama; do
         if "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" test -x "$candidate" >/dev/null 2>&1; then
             printf '%s\n' "$candidate"
@@ -476,6 +486,8 @@ if [[ "$DRY_RUN" == "1" ]]; then
         fi
     elif [[ "$RUNTIME" == "ollama" ]]; then
         echo "+ bind: $OLLAMA_MODELS_DIR:/root/.ollama:rw"
+        echo "+ bind: $OLLAMA_CACHE_DIR:/var/cache/ollama:rw"
+        echo "+ bind: $OLLAMA_ROOT_DIR:/usr/local/lib/ollama:rw"
         echo "+ publish: 127.0.0.1:$HOST_PORT:$CONTAINER_PORT"
         if [[ "$INSTALL_OLLAMA" == "1" ]]; then
             echo "+ ensure container packages: curl zstd tar ca-certificates"
@@ -528,7 +540,7 @@ if [[ "$RUNTIME" == "llama" ]] && [[ ! -d "$AGNT_DIR/llama.cpp/.git" ]]; then
     exit 1
 fi
 
-mkdir -p -- "$MODELS_DIR" "$OLLAMA_MODELS_DIR" "$CACHE_DIR" "$SESSIONS_DIR"
+mkdir -p -- "$MODELS_DIR" "$OLLAMA_MODELS_DIR" "$OLLAMA_CACHE_DIR" "$OLLAMA_ROOT_DIR" "$CACHE_DIR" "$SESSIONS_DIR"
 
 if [[ -n "$WORKSPACE" ]]; then
     if [[ ! -d "$WORKSPACE" ]]; then
@@ -599,8 +611,12 @@ else
     elif [[ "$RUNTIME" == "ollama" ]]; then
         if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
             bind_args+=(-v "$OLLAMA_MODELS_DIR:/root/.ollama:rw,Z")
+            bind_args+=(-v "$OLLAMA_CACHE_DIR:/var/cache/ollama:rw,Z")
+            bind_args+=(-v "$OLLAMA_ROOT_DIR:/usr/local/lib/ollama:rw,Z")
         else
             bind_args+=(-v "$OLLAMA_MODELS_DIR:/root/.ollama:rw")
+            bind_args+=(-v "$OLLAMA_CACHE_DIR:/var/cache/ollama:rw")
+            bind_args+=(-v "$OLLAMA_ROOT_DIR:/usr/local/lib/ollama:rw")
         fi
     fi
 
@@ -752,8 +768,8 @@ elif [[ "$RUNTIME" == "ollama" ]]; then
     if ! "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" curl -fsS --max-time 2 http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
         echo "[agnt-host] starting Ollama API on 127.0.0.1:11434"
         "$CONTAINER_RUNTIME" exec -d \
-            --env OLLAMA_HOST=0.0.0.0:11434 \
             -u root \
+            --env OLLAMA_HOST=0.0.0.0:11434 \
             "$CONTAINER_NAME" \
             "$OLLAMA_CONTAINER_BIN" serve
     else
