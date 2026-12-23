@@ -387,12 +387,12 @@ install_cached_ollama_runtime() {
         bash --noprofile --norc -c 'mkdir -p /opt/agnt/cache/downloads/ollama /opt/agnt/runtime/ollama'
 
     local archive_ready=0
-    if "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" test -s "$archive" >/dev/null 2>&1 &&
-        "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" zstd -t -q "$archive" >/dev/null 2>&1; then
+    if "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" test -s "$archive" >/dev/null 2>&1 \
+        && "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" zstd -t -q "$archive" >/dev/null 2>&1; then
         archive_ready=1
         echo "[agnt-host] cached Ollama archive ready: $archive"
-    elif "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" test -s "$archive_part" >/dev/null 2>&1 &&
-        "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" zstd -t -q "$archive_part" >/dev/null 2>&1; then
+    elif "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" test -s "$archive_part" >/dev/null 2>&1 \
+        && "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" zstd -t -q "$archive_part" >/dev/null 2>&1; then
         "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" mv "$archive_part" "$archive"
         archive_ready=1
         echo "[agnt-host] recovered complete Ollama archive: $archive"
