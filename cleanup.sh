@@ -431,9 +431,10 @@ remove_ollama_state() {
     local agnt_ollama_models="${AGNT_DIR}/models/ollama"
     local agnt_ollama_cache="${AGNT_DIR}/cache/ollama"
     local agnt_ollama_runtime="${AGNT_DIR}/runtime/ollama"
+    local agnt_ollama_downloads="${AGNT_DIR}/cache/downloads/ollama"
     local agnt_apt_cache="${AGNT_DIR}/cache/apt"
 
-    for path in "$ollama_state" "$agnt_ollama_models" "$agnt_ollama_cache" "$agnt_ollama_runtime" "$agnt_apt_cache"; do
+    for path in "$ollama_state" "$agnt_ollama_models" "$agnt_ollama_cache" "$agnt_ollama_runtime" "$agnt_ollama_downloads" "$agnt_apt_cache"; do
         if [[ "$DRY_RUN" == "1" ]]; then
             if [[ -e "$path" ]]; then
                 echo "+ rm -rf -- $path"
