@@ -249,6 +249,8 @@ Useful environment overrides:
 
 Ollama is a redundant inference runtime and does not depend on a llama.cpp checkout. Container mode installs Ollama inside `agnt-host`; host mode installs Ollama on the host.
 
+The installer detects missing `curl` and `zstd` prerequisites. Host mode installs them through the host package manager. Container mode installs them inside `agnt-host` without changing the host.
+
 ```bash
 ./install.sh --runtime ollama --mode container \
     --ollama-model mistral \
