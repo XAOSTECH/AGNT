@@ -8,6 +8,7 @@ MODELS_DIR="${AGNT_MODELS_DIR:-$AGNT_DIR/models}"
 CACHE_DIR="${AGNT_CACHE_DIR:-$AGNT_DIR/cache}"
 SESSIONS_DIR="${AGNT_SESSIONS_DIR:-$AGNT_DIR/sessions}"
 OLLAMA_MODELS_DIR="${AGNT_OLLAMA_MODELS_DIR:-$AGNT_DIR/models/ollama}"
+WORKSPACE="${AGNT_WORKSPACE:-}"
 
 usage() {
     cat <<EOF
@@ -19,6 +20,7 @@ Options:
   --runtime llama|ollama|openai
   --model NAME
   --api-url URL
+  --workspace PATH
   --container-runtime podman|docker
   --image IMAGE
   --pull-image
@@ -102,6 +104,14 @@ while [[ $# -gt 0 ]]; do
                 exit 2
             }
             API_URL="$2"
+            shift 2
+            ;;
+        --workspace)
+            [[ $# -ge 2 ]] || {
+                echo "run_inference_container.sh: --workspace requires a path" >&2
+                exit 2
+            }
+            WORKSPACE="$2"
             shift 2
             ;;
         --container-runtime)
@@ -241,6 +251,22 @@ image_exists() {
     else
         docker image inspect "$CONTAINER_IMAGE" >/dev/null 2>&1
     fi
+}
+
+workspace_mount_matches() {
+    [[ -n "$WORKSPACE" ]] || return 0
+    [[ -d "$WORKSPACE" ]] || return 1
+    local workspace_real
+    workspace_real="$(cd -- "$WORKSPACE" && pwd -P)"
+    local mounted_source
+    if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
+        mounted_source="$(podman inspect --format '{{range .Mounts}}{{if eq .Destination "/workspace"}}{{.Source}}{{end}}{{end}}' "$CONTAINER_NAME" 2>/dev/null || true)"
+    else
+        mounted_source="$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/workspace"}}{{.Source}}{{end}}{{end}}' "$CONTAINER_NAME" 2>/dev/null || true)"
+    fi
+    [[ -n "$mounted_source" ]] || return 1
+    mounted_source="$(cd -- "$mounted_source" 2>/dev/null && pwd -P || printf '%s' "$mounted_source")"
+    [[ "$mounted_source" == "$workspace_real" ]]
 }
 
 wait_for_health() {
@@ -436,6 +462,9 @@ if [[ "$DRY_RUN" == "1" ]]; then
     echo "+ bind: $AGNT_DIR/agent.sh:/opt/agnt/agent.sh:ro"
     echo "+ bind: $AGNT_DIR/mcp_server.sh:/opt/agnt/mcp_server.sh:ro"
     echo "+ bind: $SESSIONS_DIR:/opt/agnt/sessions:rw"
+    if [[ -n "$WORKSPACE" ]]; then
+        echo "+ bind: $WORKSPACE:/workspace:rw"
+    fi
     if [[ "$RUNTIME" == "llama" ]]; then
         echo "+ bind: $AGNT_DIR/llama.cpp:/opt/agnt/llama.cpp:rw"
         echo "+ bind: $MODELS_DIR:/models:ro"
@@ -501,6 +530,22 @@ fi
 
 mkdir -p -- "$MODELS_DIR" "$OLLAMA_MODELS_DIR" "$CACHE_DIR" "$SESSIONS_DIR"
 
+if [[ -n "$WORKSPACE" ]]; then
+    if [[ ! -d "$WORKSPACE" ]]; then
+        echo "Runner workspace not found: $WORKSPACE" >&2
+        exit 2
+    fi
+    WORKSPACE="$(cd -- "$WORKSPACE" && pwd -P)"
+fi
+
+if [[ -n "$WORKSPACE" ]] && container_exists && ! workspace_mount_matches; then
+    echo "[agnt-host] workspace mount changed: recreating container"
+    if container_running; then
+        "$CONTAINER_RUNTIME" stop "$CONTAINER_NAME"
+    fi
+    "$CONTAINER_RUNTIME" rm "$CONTAINER_NAME"
+fi
+
 if [[ "$RECREATE" == "1" ]] && container_exists; then
     echo "[agnt-host] recreating container"
     if container_running; then
@@ -527,6 +572,14 @@ else
             -v "$AGNT_DIR/mcp_server.sh:/opt/agnt/mcp_server.sh:ro,Z"
             -v "$SESSIONS_DIR:/opt/agnt/sessions:rw,Z"
         )
+    fi
+
+    if [[ -n "$WORKSPACE" ]]; then
+        if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
+            bind_args+=(-v "$WORKSPACE:/workspace:rw,Z")
+        else
+            bind_args+=(-v "$WORKSPACE:/workspace:rw")
+        fi
     fi
 
     if [[ "$RUNTIME" == "llama" ]]; then
@@ -562,6 +615,25 @@ else
         API_URL_IN_CONTAINER="http://127.0.0.1:11434/v1/chat/completions"
     else
         API_URL_IN_CONTAINER="$HEALTH_URL"
+        if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
+            API_URL_IN_CONTAINER="${API_URL_IN_CONTAINER/127.0.0.1/host.containers.internal}"
+            API_URL_IN_CONTAINER="${API_URL_IN_CONTAINER/localhost/host.containers.internal}"
+        else
+            API_URL_IN_CONTAINER="${API_URL_IN_CONTAINER/127.0.0.1/host.docker.internal}"
+            API_URL_IN_CONTAINER="${API_URL_IN_CONTAINER/localhost/host.docker.internal}"
+        fi
+    fi
+
+    RUNNER_ENV_ARGS=(
+        --env AGNT_DIR=/opt/agnt
+        --env AGNT_MCP_SERVER=/opt/agnt/mcp_server.sh
+        --env AGNT_SESSIONS_DIR=/opt/agnt/sessions
+        --env AGNT_RUNTIME="$RUNTIME"
+        --env AGNT_API_URL="$API_URL_IN_CONTAINER"
+        --env LLAMA_API_URL="$API_URL_IN_CONTAINER"
+    )
+    if [[ -n "$WORKSPACE" ]]; then
+        RUNNER_ENV_ARGS+=(--env AGNT_WORKSPACE=/workspace)
     fi
 
     "$CONTAINER_RUNTIME" run -d \
@@ -572,12 +644,7 @@ else
         --add-host=host.docker.internal:host-gateway \
         "${bind_args[@]}" \
         "${publish_args[@]}" \
-        --env AGNT_DIR=/opt/agnt \
-        --env AGNT_MCP_SERVER=/opt/agnt/mcp_server.sh \
-        --env AGNT_SESSIONS_DIR=/opt/agnt/sessions \
-        --env AGNT_RUNTIME="$RUNTIME" \
-        --env AGNT_API_URL="$API_URL_IN_CONTAINER" \
-        --env LLAMA_API_URL="$API_URL_IN_CONTAINER" \
+        "${RUNNER_ENV_ARGS[@]}" \
         "$CONTAINER_IMAGE" \
         tail -f /dev/null
 fi
@@ -671,9 +738,7 @@ elif [[ "$RUNTIME" == "ollama" ]]; then
             OLLAMA_CONTAINER_BIN="$(ollama_container_binary)"
         else
             echo "Ollama is not installed in agnt-host." >&2
-            echo "Re-run with --install-ollama, or enter the runner and install it interactively:" >&2
-            echo "  $CONTAINER_RUNTIME exec -it $CONTAINER_NAME bash" >&2
-            echo "  curl -fsSL https://ollama.com/install.sh | sh" >&2
+            echo "Re-run with --install-ollama or use the installer with --install-ollama." >&2
             exit 1
         fi
     fi

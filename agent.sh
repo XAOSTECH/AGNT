@@ -4,6 +4,23 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 AGNT_DIR="${AGNT_DIR:-$SCRIPT_DIR}"
+USER_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/agnt/config.env"
+REPO_CONFIG="$AGNT_DIR/config.env"
+
+if [[ -f "$USER_CONFIG" ]]; then
+    # shellcheck disable=SC1090
+    source "$USER_CONFIG"
+fi
+AGNT_DIR="${AGNT_DIR:-$SCRIPT_DIR}"
+REPO_CONFIG="$AGNT_DIR/config.env"
+if [[ -f "$REPO_CONFIG" ]]; then
+    # shellcheck disable=SC1090
+    source "$REPO_CONFIG"
+fi
+
+AGNT_DIR="$SCRIPT_DIR"
+REPO_CONFIG="$AGNT_DIR/config.env"
+
 LOCAL_LLM_API="${AGNT_API_URL:-${LLAMA_API_URL:-http://127.0.0.1:9931/v1/chat/completions}}"
 MCP_SERVER="${AGNT_MCP_SERVER:-$SCRIPT_DIR/mcp_server.sh}"
 SESSIONS_DIR="${AGNT_SESSIONS_DIR:-$AGNT_DIR/sessions}"
@@ -63,6 +80,7 @@ EOF
 }
 
 CLEAR_SESSION=0
+AGENT_FLAGS=()
 POSITIONAL=()
 
 while [[ $# -gt 0 ]]; do
@@ -85,10 +103,12 @@ while [[ $# -gt 0 ]]; do
             ;;
         --clear)
             CLEAR_SESSION=1
+            AGENT_FLAGS+=(--clear)
             shift
             ;;
         --result-only)
             RESULT_ONLY=1
+            AGENT_FLAGS+=(--result-only)
             shift
             ;;
         -h | --help)
@@ -101,6 +121,110 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+in_container() {
+    [[ -f /.dockerenv || -f /run/.containerenv ]]
+}
+
+if [[ "${AGNT_MODE:-host}" == "container" ]] &&
+    [[ "${AGNT_RUNNING_IN_CONTAINER:-0}" != "1" ]] &&
+    ! in_container &&
+    [[ -z "${AGNT_AGENT_NO_REEXEC:-}" ]]; then
+    if [[ ! -d "$WORKSPACE" ]]; then
+        echo "agent.sh: workspace not found: $WORKSPACE" >&2
+        exit 2
+    fi
+    WORKSPACE="$(cd -- "$WORKSPACE" && pwd -P)"
+
+    CONTAINER_RUNTIME="${AGNT_CONTAINER_RUNTIME:-}"
+    if [[ -z "$CONTAINER_RUNTIME" ]]; then
+        if command -v podman >/dev/null 2>&1; then
+            CONTAINER_RUNTIME="podman"
+        elif command -v docker >/dev/null 2>&1; then
+            CONTAINER_RUNTIME="docker"
+        else
+            echo "agent.sh: container mode requires Podman or Docker." >&2
+            exit 1
+        fi
+    fi
+
+    if ! command -v "$CONTAINER_RUNTIME" >/dev/null 2>&1; then
+        echo "agent.sh: container runtime was not found: $CONTAINER_RUNTIME" >&2
+        exit 1
+    fi
+
+    echo "[agnt] target=container name=agnt-host runtime=$CONTAINER_RUNTIME"
+    echo "[agnt-host] mounting workspace: $WORKSPACE -> /workspace"
+
+    RUNNER_ARGS=(
+        "${AGNT_RUNTIME:-llama}"
+        --workspace "$WORKSPACE"
+        --container-runtime "$CONTAINER_RUNTIME"
+        --image "${AGNT_CONTAINER_IMAGE:-devcontrol/dev-tools:latest}"
+    )
+    if [[ "${AGNT_RUNTIME:-llama}" == "llama" && -n "${AGNT_MODEL:-}" ]]; then
+        RUNNER_ARGS+=(--model "$AGNT_MODEL")
+    elif [[ "${AGNT_RUNTIME:-llama}" == "ollama" && -n "${AGNT_OLLAMA_MODEL:-}" ]]; then
+        RUNNER_ARGS+=(--model "${AGNT_OLLAMA_MODEL}")
+    elif [[ "${AGNT_RUNTIME:-llama}" == "openai" && -n "$LOCAL_LLM_API" ]]; then
+        RUNNER_ARGS+=(--api-url "$LOCAL_LLM_API")
+    fi
+    if [[ "${AGNT_BUILD_LLAMA:-0}" == "1" ]]; then
+        RUNNER_ARGS+=(--build-llama)
+    fi
+    if [[ "${AGNT_INSTALL_OLLAMA:-0}" == "1" ]]; then
+        RUNNER_ARGS+=(--install-ollama)
+    fi
+    if [[ "${AGNT_PULL_MODEL:-0}" == "1" ]]; then
+        RUNNER_ARGS+=(--pull-model)
+    fi
+
+    "$SCRIPT_DIR/run_inference_container.sh" "${RUNNER_ARGS[@]}"
+
+    CONTAINER_ARGS=()
+    if [[ -t 0 ]]; then
+        CONTAINER_ARGS+=(-it)
+    else
+        CONTAINER_ARGS+=(-i)
+    fi
+
+    CONTAINER_ENV=(
+        AGNT_RUNNING_IN_CONTAINER=1
+        AGNT_MODE=container
+        AGNT_DIR=/opt/agnt
+        AGNT_MCP_SERVER=/opt/agnt/mcp_server.sh
+        AGNT_WORKSPACE=/workspace
+        AGNT_SESSIONS_DIR=/opt/agnt/sessions
+        AGNT_APPROVAL_MODE="$APPROVAL_MODE"
+        AGNT_ALLOW_SUBAGENTS="${AGNT_ALLOW_SUBAGENTS:-1}"
+    )
+
+    if [[ "${AGNT_RUNTIME:-llama}" == "llama" ]]; then
+        CONTAINER_ENV+=(AGNT_RUNTIME=llama AGNT_API_URL=http://127.0.0.1:9931/v1/chat/completions)
+    elif [[ "${AGNT_RUNTIME:-llama}" == "ollama" ]]; then
+        CONTAINER_ENV+=(AGNT_RUNTIME=ollama AGNT_API_URL=http://127.0.0.1:11434/v1/chat/completions)
+    else
+        CONTAINER_API_URL="$LOCAL_LLM_API"
+        if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
+            CONTAINER_API_URL="${CONTAINER_API_URL/127.0.0.1/host.containers.internal}"
+            CONTAINER_API_URL="${CONTAINER_API_URL/localhost/host.containers.internal}"
+        else
+            CONTAINER_API_URL="${CONTAINER_API_URL/127.0.0.1/host.docker.internal}"
+            CONTAINER_API_URL="${CONTAINER_API_URL/localhost/host.docker.internal}"
+        fi
+        CONTAINER_ENV+=(AGNT_RUNTIME=openai "AGNT_API_URL=$CONTAINER_API_URL")
+    fi
+
+    exec "$CONTAINER_RUNTIME" exec \
+        "${CONTAINER_ARGS[@]}" \
+        agnt-host \
+        env "${CONTAINER_ENV[@]}" \
+        /opt/agnt/agent.sh \
+        -w /workspace \
+        -s "$SESSION_ID" \
+        "${AGENT_FLAGS[@]}" \
+        "${POSITIONAL[@]}"
+fi
 
 if [[ ! "$SESSION_ID" =~ ^[A-Za-z0-9._-]+$ ]]; then
     echo "agent.sh: invalid session ID: $SESSION_ID" >&2
