@@ -655,11 +655,13 @@ process_turn() {
     save_state
     append_transcript "user" "$user_prompt"
 
+    local turn_start
+    turn_start="$(date +%s)"
     local iteration=0
     while [[ "$iteration" -lt "$MAX_ITERATIONS" ]]; do
         ((iteration += 1))
         if [[ "$RESULT_ONLY" == "0" ]]; then
-            echo -e "\n\033[1;30mThinking (step $iteration/$MAX_ITERATIONS)...\033[0m"
+            echo -e "\n\033[1;30mThinking (step $iteration/$MAX_ITERATIONS, $(( $(date +%s) - turn_start ))s elapsed)...\033[0m"
         fi
 
         trim_context
@@ -759,7 +761,9 @@ process_turn() {
 
         if [[ -n "$tool_name" ]]; then
             if [[ "$RESULT_ONLY" == "0" ]]; then
-                echo -e "\033[1;36m[Tool Call]\033[0m $tool_name"
+                local tool_detail
+                tool_detail="$(jq -r 'to_entries|map("\(.key)=\(.value|tostring|if length>50 then .[0:50]+"…" else . end)")|join(" ")' <<<"$tool_args" 2>/dev/null || true)"
+                echo -e "\033[1;36m[Tool]\033[0m $tool_name${tool_detail:+ ($tool_detail)}"
             fi
             ((MCP_REQUEST_ID += 1))
             MCP_CALL="$(jq -nc \
