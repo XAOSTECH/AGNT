@@ -7,19 +7,21 @@ AGNT_DIR="${AGNT_DIR:-$SCRIPT_DIR}"
 MODELS_DIR="${AGNT_MODELS_DIR:-$AGNT_DIR/models}"
 CACHE_DIR="${AGNT_CACHE_DIR:-$AGNT_DIR/cache}"
 SESSIONS_DIR="${AGNT_SESSIONS_DIR:-$AGNT_DIR/sessions}"
+OLLAMA_MODELS_DIR="${AGNT_OLLAMA_MODELS_DIR:-$AGNT_DIR/models/ollama}"
 
 usage() {
     cat <<EOF
-Usage: run_inference_container.sh [llama|ollama] [options]
+Usage: run_inference_container.sh [llama|ollama|openai] [options]
 
-Run a dedicated inference server container on the host.
+Run the inference host runner in the existing dev-tools category container.
 
 Options:
-  --runtime llama|ollama
+  --runtime llama|ollama|openai
   --model NAME
   --container-runtime podman|docker
   --image IMAGE
   --pull-image
+  --build-llama
   --recreate
   --stop
   --logs
@@ -29,9 +31,8 @@ Options:
   -h, --help
 
 Environment:
-  AGNT_RUNTIME             llama or ollama
-  AGNT_LLAMA_IMAGE         llama.cpp CUDA server image
-  AGNT_OLLAMA_IMAGE        Ollama server image
+  AGNT_RUNTIME             llama, ollama or openai
+  AGNT_CONTAINER_IMAGE     dev-tools category image
   AGNT_MODELS_DIR          Host GGUF directory
   AGNT_OLLAMA_MODELS_DIR   Host Ollama model directory
   AGNT_CACHE_DIR           Host persistent cache directory
@@ -40,15 +41,18 @@ Environment:
   AGNT_PORT                llama.cpp host port (default: 9931)
   AGNT_OLLAMA_PORT         Ollama host port (default: 11434)
 
-The script does not download or pull models. The container image is pulled
-only when --pull-image is explicitly supplied.
+The script reuses devcontrol/dev-tools:latest. It adds no resource flags.
+Image pulling and model loading remain explicit operator actions.
 EOF
 }
 
 RUNTIME="${AGNT_RUNTIME:-llama}"
 CONTAINER_RUNTIME="${AGNT_CONTAINER_RUNTIME:-}"
+CONTAINER_IMAGE="${AGNT_CONTAINER_IMAGE:-devcontrol/dev-tools:latest}"
+CONTAINER_NAME="${AGNT_HOST_CONTAINER_NAME:-agnt-host}"
 MODEL="${AGNT_MODEL:-${AGNT_OLLAMA_MODEL:-}}"
 PULL_IMAGE=0
+BUILD_LLAMA=0
 RECREATE=0
 STOP_ONLY=0
 LOGS_ONLY=0
@@ -66,9 +70,13 @@ while [[ $# -gt 0 ]]; do
             RUNTIME="ollama"
             shift
             ;;
+        openai | openai-compatible)
+            RUNTIME="openai"
+            shift
+            ;;
         --runtime)
             [[ $# -ge 2 ]] || {
-                echo "run_inference_container.sh: --runtime requires llama or ollama" >&2
+                echo "run_inference_container.sh: --runtime requires llama, ollama or openai" >&2
                 exit 2
             }
             RUNTIME="$2"
@@ -95,11 +103,15 @@ while [[ $# -gt 0 ]]; do
                 echo "run_inference_container.sh: --image requires an image name" >&2
                 exit 2
             }
-            IMAGE_OVERRIDE="$2"
+            CONTAINER_IMAGE="$2"
             shift 2
             ;;
         --pull-image)
             PULL_IMAGE=1
+            shift
+            ;;
+        --build-llama)
+            BUILD_LLAMA=1
             shift
             ;;
         --recreate)
@@ -141,22 +153,33 @@ done
 case "$RUNTIME" in
     llama | llama.cpp)
         RUNTIME="llama"
-        CONTAINER_NAME="${AGNT_LLAMA_CONTAINER_NAME:-agnt-llama}"
         HOST_PORT="${AGNT_PORT:-9931}"
-        IMAGE="${IMAGE_OVERRIDE:-${AGNT_LLAMA_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-cuda}}"
+        CONTAINER_PORT=9931
         HEALTH_URL="http://127.0.0.1:$HOST_PORT/health"
         ;;
     ollama)
-        CONTAINER_NAME="${AGNT_OLLAMA_CONTAINER_NAME:-agnt-ollama}"
         HOST_PORT="${AGNT_OLLAMA_PORT:-11434}"
-        IMAGE="${IMAGE_OVERRIDE:-${AGNT_OLLAMA_IMAGE:-docker.io/ollama/ollama:latest}}"
+        CONTAINER_PORT=11434
         HEALTH_URL="http://127.0.0.1:$HOST_PORT/api/tags"
+        ;;
+    openai)
+        HEALTH_URL="${AGNT_API_URL:-}"
         ;;
     *)
         echo "Unknown runtime: $RUNTIME" >&2
         exit 2
         ;;
 esac
+
+if [[ "$RUNTIME" == "openai" ]]; then
+    if [[ -z "$HEALTH_URL" ]]; then
+        echo "AGNT_API_URL must identify the existing OpenAI-compatible endpoint." >&2
+        exit 2
+    fi
+    echo "OpenAI-compatible runtime endpoint: $HEALTH_URL"
+    echo "No host runner container is started."
+    exit 0
+fi
 
 if [[ -z "$CONTAINER_RUNTIME" ]]; then
     if command -v podman >/dev/null 2>&1; then
@@ -192,50 +215,10 @@ container_running() {
 
 image_exists() {
     if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
-        podman image exists "$IMAGE" >/dev/null 2>&1
+        podman image exists "$CONTAINER_IMAGE" >/dev/null 2>&1
     else
-        docker image inspect "$IMAGE" >/dev/null 2>&1
+        docker image inspect "$CONTAINER_IMAGE" >/dev/null 2>&1
     fi
-}
-
-gpu_is_available() {
-    command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi >/dev/null 2>&1
-}
-
-podman_gpu_args() {
-    if ! gpu_is_available; then
-        echo "NVIDIA GPU access was not detected by nvidia-smi on the host." >&2
-        return 1
-    fi
-
-    if command -v nvidia-ctk >/dev/null 2>&1 && nvidia-ctk cdi list >/dev/null 2>&1; then
-        local cdi_output
-        cdi_output="$(nvidia-ctk cdi list 2>/dev/null || true)"
-        if [[ "$cdi_output" == *"nvidia.com/gpu"* ]]; then
-            printf '%s\n' 'nvidia.com/gpu=all'
-            return 0
-        fi
-    fi
-
-    echo "Podman GPU support is not ready: generate a NVIDIA CDI specification first." >&2
-    echo "Verify: nvidia-ctk cdi list" >&2
-    return 1
-}
-
-docker_gpu_args() {
-    if ! gpu_is_available; then
-        echo "NVIDIA GPU access was not detected by nvidia-smi on the host." >&2
-        return 1
-    fi
-
-    if docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -q nvidia; then
-        printf '%s\n' '--gpus=all'
-        return 0
-    fi
-
-    echo "Docker GPU support is not ready: NVIDIA Container Runtime was not detected." >&2
-    echo "Verify: docker info --format '{{json .Runtimes}}'" >&2
-    return 1
 }
 
 wait_for_health() {
@@ -252,10 +235,9 @@ wait_for_health() {
 }
 
 echo "Runtime: $RUNTIME"
-echo "Image: $IMAGE"
+echo "Image: $CONTAINER_IMAGE"
 echo "Container: $CONTAINER_NAME"
 echo "Container runtime: $CONTAINER_RUNTIME"
-echo "Host port: $HOST_PORT"
 
 if [[ "$STOP_ONLY" == "1" ]]; then
     if container_exists; then
@@ -295,194 +277,197 @@ if [[ "$CHECK_ONLY" == "1" ]]; then
     else
         echo "Container: not created"
     fi
-    if curl -fsS --max-time 3 "$HEALTH_URL" >/dev/null 2>&1; then
+    if [[ "$RUNTIME" != "openai" ]] && curl -fsS --max-time 3 "$HEALTH_URL" >/dev/null 2>&1; then
         echo "Endpoint: ready"
     else
-        echo "Endpoint: not ready"
+        echo "Endpoint: not checked"
     fi
     exit 0
 fi
 
 if [[ "$PULL_IMAGE" == "1" ]]; then
     if [[ "$DRY_RUN" == "1" ]]; then
-        echo "+ $CONTAINER_RUNTIME pull $IMAGE"
+        echo "+ $CONTAINER_RUNTIME pull $CONTAINER_IMAGE"
     else
-        "$CONTAINER_RUNTIME" pull "$IMAGE"
+        "$CONTAINER_RUNTIME" pull "$CONTAINER_IMAGE"
     fi
 fi
 
-if [[ "$RECREATE" == "1" && ! "$DRY_RUN" == "1" ]] && container_exists; then
+if [[ "$DRY_RUN" == "1" ]]; then
+    echo "+ reuse image: $CONTAINER_IMAGE"
+    echo "+ bind: $AGNT_DIR/llama.cpp:/opt/agnt/llama.cpp:rw"
+    echo "+ bind: $MODELS_DIR:/models:ro"
+    echo "+ bind: $OLLAMA_MODELS_DIR:/root/.ollama:rw"
+    echo "+ bind: $CACHE_DIR:/cache:rw"
+    echo "+ bind: $SESSIONS_DIR:/opt/agnt/sessions:rw"
+    echo "+ publish: 127.0.0.1:$HOST_PORT:$CONTAINER_PORT"
+    echo "+ no resource flags or extra host package setup"
+    exit 0
+fi
+
+if ! image_exists; then
+    if [[ -t 0 ]]; then
+        echo "The dev-tools category image is not available locally:"
+        echo "  $CONTAINER_IMAGE"
+        echo "  1) Reuse or create it with dev-control"
+        echo "  2) Use host setup instead"
+        echo "  3) Cancel"
+        read -r -p "Fallback [1]: " fallback_choice
+        case "${fallback_choice:-1}" in
+            1)
+                echo "Create the dev-tools image with dev-control:"
+                echo "  dc-contain --base --dev-tools --defaults"
+                echo "  dc-contain --img --dev-tools"
+                exit 0
+                ;;
+            2)
+                echo "Use the host fallback:"
+                echo "  ./install.sh --interactive --mode host"
+                echo "WARNING: host mode changes host packages or services."
+                echo "Undo host build cleanup with: ./cleanup.sh --remove-host-deps --remove-mcp-config"
+                exit 0
+                ;;
+            *)
+                echo "Host runner setup cancelled."
+                exit 0
+                ;;
+        esac
+    fi
+    echo "The dev-tools category image is not available locally: $CONTAINER_IMAGE" >&2
+    exit 1
+fi
+
+if [[ "$RUNTIME" == "llama" ]] && [[ ! -d "$AGNT_DIR/llama.cpp/.git" ]]; then
+    echo "llama.cpp source is not available at $AGNT_DIR/llama.cpp." >&2
+    echo "Clone it before starting the host runner:" >&2
+    echo "  git clone https://github.com/ggml-org/llama.cpp $AGNT_DIR/llama.cpp" >&2
+    exit 1
+fi
+
+mkdir -p -- "$MODELS_DIR" "$OLLAMA_MODELS_DIR" "$CACHE_DIR" "$SESSIONS_DIR"
+
+if [[ "$RECREATE" == "1" ]] && container_exists; then
     if container_running; then
         "$CONTAINER_RUNTIME" stop "$CONTAINER_NAME"
     fi
     "$CONTAINER_RUNTIME" rm "$CONTAINER_NAME"
 fi
 
-if [[ "$DRY_RUN" == "1" ]]; then
-    echo "+ image check: $IMAGE"
-    if [[ "$RUNTIME" == "llama" ]]; then
-        echo "+ bind: $MODELS_DIR:/models:ro"
-        echo "+ bind: $CACHE_DIR/llama:/cache:rw"
-        echo "+ publish: 127.0.0.1:$HOST_PORT:9931"
-    else
-        echo "+ bind: ${AGNT_OLLAMA_MODELS_DIR:-$AGNT_DIR/models/ollama}:/root/.ollama:rw"
-        echo "+ publish: 127.0.0.1:$HOST_PORT:11434"
-    fi
-    exit 0
-fi
-
-if ! image_exists; then
-    echo "Image is not locally available: $IMAGE" >&2
-    echo "Run with --pull-image explicitly." >&2
-    exit 1
-fi
-
-mkdir -p -- "$CACHE_DIR/llama/slots" "$CACHE_DIR/llama/prompt" "$SESSIONS_DIR"
-
-gpu_args=()
-if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
-    gpu_arg="$(podman_gpu_args)"
-    gpu_args+=(--device="$gpu_arg")
-elif [[ "$CONTAINER_RUNTIME" == "docker" ]]; then
-    gpu_arg="$(docker_gpu_args)"
-    gpu_args+=("$gpu_arg")
-fi
-
 if container_exists; then
-    if container_running; then
-        echo "Inference container is already running: $CONTAINER_NAME"
-        wait_for_health
-        exit 0
+    if ! container_running; then
+        "$CONTAINER_RUNTIME" start "$CONTAINER_NAME"
     fi
-    echo "Starting existing inference container: $CONTAINER_NAME"
-    "$CONTAINER_RUNTIME" start "$CONTAINER_NAME"
-    wait_for_health
-    exit 0
-fi
-
-if [[ "$RUNTIME" == "llama" ]]; then
-    mkdir -p -- "$MODELS_DIR"
-    if [[ -z "$MODEL" ]]; then
-        mapfile -d '' model_files < <(find "$MODELS_DIR" -maxdepth 1 -type f -name '*.gguf' -print0 | sort -z)
-        if [[ ${#model_files[@]} -gt 0 ]]; then
-            MODEL="$(basename -- "${model_files[0]}")"
-            echo "AGNT_MODEL was not set; using $MODEL"
-        fi
-    fi
-    if [[ -z "$MODEL" ]]; then
-        echo "No GGUF model was found in $MODELS_DIR." >&2
-        echo "Set AGNT_MODEL or place a manually downloaded GGUF file in the directory." >&2
-        exit 2
-    fi
-    if [[ "$MODEL" == /* ]]; then
-        MODEL_NAME="$(basename -- "$MODEL")"
-        MODEL_DIR="$(dirname -- "$(realpath -e -- "$MODEL")")"
-    elif [[ -f "$MODEL" ]]; then
-        MODEL_NAME="$(basename -- "$MODEL")"
-        MODEL_DIR="$(dirname -- "$(realpath -e -- "$MODEL")")"
-    elif [[ -f "$MODELS_DIR/$MODEL" ]]; then
-        MODEL_NAME="$(basename -- "$MODEL")"
-        MODEL_DIR="$MODELS_DIR"
-    else
-        MODEL_NAME="$MODEL"
-        MODEL_DIR="$MODELS_DIR"
-    fi
-    if [[ ! -f "$MODEL_DIR/$MODEL_NAME" ]]; then
-        echo "GGUF model was not found: $MODEL_DIR/$MODEL_NAME" >&2
-        exit 2
-    fi
-
-    bind_args=()
+else
+    bind_args=(
+        -v "$AGNT_DIR/agent.sh:/opt/agnt/agent.sh:ro"
+        -v "$AGNT_DIR/mcp_server.sh:/opt/agnt/mcp_server.sh:ro"
+        -v "$AGNT_DIR/llama.cpp:/opt/agnt/llama.cpp:rw"
+        -v "$MODELS_DIR:/models:ro"
+        -v "$OLLAMA_MODELS_DIR:/root/.ollama:rw"
+        -v "$CACHE_DIR:/cache:rw"
+        -v "$SESSIONS_DIR:/opt/agnt/sessions:rw"
+    )
     if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
-        bind_args+=(
-            -v "$MODEL_DIR:/models:ro,Z"
-            -v "$CACHE_DIR/llama:/cache:rw,Z"
-        )
-        engine_args=(
-            --pull=never
-            --replace
-            --security-opt=no-new-privileges
-        )
-    else
-        bind_args+=(
-            -v "$MODEL_DIR:/models:ro"
-            -v "$CACHE_DIR/llama:/cache:rw"
-        )
-        engine_args=(
-            --pull=never
-            --security-opt=no-new-privileges
+        bind_args=(
+            -v "$AGNT_DIR/agent.sh:/opt/agnt/agent.sh:ro,Z"
+            -v "$AGNT_DIR/mcp_server.sh:/opt/agnt/mcp_server.sh:ro,Z"
+            -v "$AGNT_DIR/llama.cpp:/opt/agnt/llama.cpp:rw,Z"
+            -v "$MODELS_DIR:/models:ro,Z"
+            -v "$OLLAMA_MODELS_DIR:/root/.ollama:rw,Z"
+            -v "$CACHE_DIR:/cache:rw,Z"
+            -v "$SESSIONS_DIR:/opt/agnt/sessions:rw,Z"
         )
     fi
 
-    echo "Starting llama.cpp inference container"
     "$CONTAINER_RUNTIME" run -d \
         --name "$CONTAINER_NAME" \
         --init \
         --restart=unless-stopped \
-        "${engine_args[@]}" \
-        "${gpu_args[@]}" \
+        --add-host=host.containers.internal:host-gateway \
+        --add-host=host.docker.internal:host-gateway \
         "${bind_args[@]}" \
-        -p "127.0.0.1:$HOST_PORT:9931" \
-        "$IMAGE" \
+        -p "127.0.0.1:$HOST_PORT:$CONTAINER_PORT" \
+        --env AGNT_DIR=/opt/agnt \
+        --env AGNT_MCP_SERVER=/opt/agnt/mcp_server.sh \
+        --env AGNT_SESSIONS_DIR=/opt/agnt/sessions \
+        --env AGNT_RUNTIME="$RUNTIME" \
+        "$CONTAINER_IMAGE" \
+        tail -f /dev/null
+fi
+
+if [[ "$RUNTIME" == "llama" ]]; then
+    llserver="/opt/agnt/llama.cpp/build/bin/llama-server"
+    if [[ "$BUILD_LLAMA" == "1" ]]; then
+        "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" \
+            bash -lc 'if ! command -v cmake >/dev/null 2>&1 || ! command -v c++ >/dev/null 2>&1; then echo "llama.cpp build dependencies are missing from the dev-tools image." >&2; exit 1; fi; cmake -S /opt/agnt/llama.cpp -B /opt/agnt/llama.cpp/build -DCMAKE_BUILD_TYPE=Release; cmake --build /opt/agnt/llama.cpp/build --config Release --target llama-server -j'
+    fi
+    if ! "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" test -x "$llserver"; then
+        echo "llama-server is not built inside the dev-tools container." >&2
+        echo "Build it with: $CONTAINER_RUNTIME exec -it $CONTAINER_NAME bash" >&2
+        echo "Then run: $CONTAINER_RUNTIME exec $CONTAINER_NAME bash -lc 'cmake -S /opt/agnt/llama.cpp -B /opt/agnt/llama.cpp/build -DCMAKE_BUILD_TYPE=Release && cmake --build /opt/agnt/llama.cpp/build --target llama-server -j'" >&2
+        exit 1
+    fi
+    if [[ -z "$MODEL" ]]; then
+        mapfile -d '' model_files < <(find "$MODELS_DIR" -maxdepth 1 -type f -name '*.gguf' -print0 | sort -z)
+        if [[ ${#model_files[@]} -gt 0 ]]; then
+            MODEL="$(basename -- "${model_files[0]}")"
+        fi
+    fi
+    if [[ -z "$MODEL" ]]; then
+        echo "No GGUF model was found in $MODELS_DIR." >&2
+        exit 2
+    fi
+    if [[ "$MODEL" == /* ]]; then
+        MODEL_NAME="$(basename -- "$MODEL")"
+    else
+        MODEL_NAME="$MODEL"
+    fi
+    if [[ ! -f "$MODELS_DIR/$MODEL_NAME" ]]; then
+        echo "GGUF model was not found: $MODELS_DIR/$MODEL_NAME" >&2
+        exit 2
+    fi
+    "$CONTAINER_RUNTIME" exec -d \
+        "$CONTAINER_NAME" \
+        "$llserver" \
         -m "/models/$MODEL_NAME" \
         --host 0.0.0.0 \
         --port 9931 \
         --ctx-size "${AGNT_CTX_SIZE:-32768}" \
         --parallel "${AGNT_PARALLEL:-1}" \
-        --batch-size "${AGNT_BATCH_SIZE:-1024}" \
-        --ubatch-size "${AGNT_UBATCH_SIZE:-512}" \
         --n-gpu-layers "${AGNT_N_GPU_LAYERS:-99}" \
-        --cache-type-k "${AGNT_CACHE_TYPE_K:-q8_0}" \
-        --cache-type-v "${AGNT_CACHE_TYPE_V:-q8_0}" \
         --flash-attn "${AGNT_FLASH_ATTN:-on}" \
         --cache-prompt \
         --cache-reuse "${AGNT_CACHE_REUSE:-256}" \
         --cont-batching \
-        --metrics \
-        --slots \
-        --slot-save-path /cache/slots \
-        --cache-disk /cache/prompt \
-        --cache-disk-max-size "${AGNT_CACHE_DISK_MAX_MIB:-8192}" \
-        --cache-disk-min-tokens "${AGNT_CACHE_DISK_MIN_TOKENS:-1024}" \
-        --cors-origins "localhost,host.containers.internal" \
         --jinja
-else
-    OLLAMA_MODELS_DIR="${AGNT_OLLAMA_MODELS_DIR:-$AGNT_DIR/models/ollama}"
-    mkdir -p -- "$OLLAMA_MODELS_DIR" "$CACHE_DIR/ollama"
-
-    bind_args=()
-    if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
-        bind_args+=(
-            -v "$OLLAMA_MODELS_DIR:/root/.ollama:rw,Z"
-            -v "$CACHE_DIR/ollama:/cache:rw,Z"
-        )
-        engine_args=(--pull=never --replace --security-opt=no-new-privileges)
-    else
-        bind_args+=(
-            -v "$OLLAMA_MODELS_DIR:/root/.ollama:rw"
-            -v "$CACHE_DIR/ollama:/cache:rw"
-        )
-        engine_args=(--pull=never --security-opt=no-new-privileges)
+elif [[ "$RUNTIME" == "ollama" ]]; then
+    if ! "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" command -v ollama >/dev/null 2>&1; then
+        echo "Ollama is not installed in the dev-tools category container." >&2
+        echo "Install Ollama on the host instead, or add its binary to your dev-tools image." >&2
+        exit 1
     fi
-
-    echo "Starting Ollama inference container"
-    "$CONTAINER_RUNTIME" run -d \
-        --name "$CONTAINER_NAME" \
-        --init \
-        --restart=unless-stopped \
-        "${engine_args[@]}" \
-        "${gpu_args[@]}" \
-        "${bind_args[@]}" \
-        -p "127.0.0.1:$HOST_PORT:11434" \
+    "$CONTAINER_RUNTIME" exec -d \
         --env OLLAMA_HOST=0.0.0.0:11434 \
-        --env OLLAMA_CONTEXT_LENGTH="${OLLAMA_CONTEXT_LENGTH:-32768}" \
-        --env OLLAMA_KEEP_ALIVE="${OLLAMA_KEEP_ALIVE:--1}" \
-        --env OLLAMA_NO_CLOUD="${OLLAMA_NO_CLOUD:-1}" \
-        --env OLLAMA_KV_CACHE_POLICY="${OLLAMA_KV_CACHE_POLICY:-warm}" \
-        --env OLLAMA_KV_CACHE_DIR=/cache \
-        --env OLLAMA_KV_CACHE_DISK_SIZE="${OLLAMA_KV_CACHE_DISK_SIZE:-8GiB}" \
-        --env OLLAMA_KV_CACHE_DISK_TTL="${OLLAMA_KV_CACHE_DISK_TTL:-24h}" \
-        "$IMAGE"
+        "$CONTAINER_NAME" \
+        ollama serve
 fi
 
-wait_for_health
+if [[ "$RUNTIME" != "openai" ]]; then
+    wait_for_health
+fi
+
+if [[ "$SMOKE" == "1" && "$RUNTIME" == "llama" ]]; then
+    "$CONTAINER_RUNTIME" exec \
+        --env AGNT_RESULT_ONLY=1 \
+        --env AGNT_API_URL="http://127.0.0.1:9931/v1/chat/completions" \
+        --env AGNT_APPROVAL_MODE=deny \
+        --env AGNT_ALLOW_SUBAGENTS=0 \
+        "$CONTAINER_NAME" \
+        /opt/agnt/agent.sh \
+        --session container-smoke \
+        --workspace /workspaces/PRC \
+        --result-only \
+        "Reply exactly: CONTAINER_OK"
+fi
+
+echo "Host runner ready: $CONTAINER_NAME"
