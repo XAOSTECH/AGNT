@@ -145,6 +145,20 @@ The dev-tools category image is used as-is. AGNT does not add GPU flags or insta
 
 ## Clean up the earlier runner
 
+Preview removal of all AGNT containers and host runtime setup:
+
+```bash
+./cleanup.sh --all --dry-run
+./cleanup.sh --all
+```
+
+`--all` retains model, session and Ollama state. Remove everything, including model/session state, with:
+
+```bash
+./cleanup.sh --purge --dry-run
+./cleanup.sh --purge
+```
+
 Inspect the known AGNT containers before removal:
 
 ```bash
@@ -251,6 +265,8 @@ Useful environment overrides:
 Ollama is a redundant inference runtime and does not depend on a llama.cpp checkout. Container mode installs Ollama inside `agnt-host`; host mode installs Ollama on the host.
 
 The installer detects missing `curl` and `zstd` prerequisites. Host mode installs them through the host package manager. Container mode installs them inside `agnt-host` without changing the host.
+
+Container setup shows each stage with an `[agnt-host]` prefix: dependency checks, package installation, Ollama binary verification, service startup and model pull.
 
 ```bash
 ./install.sh --runtime ollama --mode container \
