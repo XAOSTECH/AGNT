@@ -948,6 +948,9 @@ save_configuration() {
         printf 'export AGNT_START_INFERENCE=%q\n' "$START_INFERENCE"
         printf 'export AGNT_PULL_MODEL=%q\n' "$PULL_MODEL"
         printf 'export AGNT_INSTALL_OLLAMA=%q\n' "$INSTALL_OLLAMA"
+        printf 'export AGNT_OLLAMA_DOWNLOAD_DIR=%q\n' "${AGNT_OLLAMA_DOWNLOAD_DIR:-$AGNT_DIR/cache/downloads/ollama}"
+        printf 'export AGNT_OLLAMA_VERSION=%q\n' "${AGNT_OLLAMA_VERSION:-}"
+        printf 'export AGNT_OLLAMA_CHANNEL=%q\n' "${AGNT_OLLAMA_CHANNEL:-stable}"
     } >"$REPO_CONFIG"
 
     cp -- "$REPO_CONFIG" "$USER_CONFIG"
