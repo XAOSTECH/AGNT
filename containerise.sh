@@ -40,10 +40,10 @@ Options:
   --dry-run
   -h, --help
 
-The launcher creates a workspace container from an existing dev-tools image.
-It bind-mounts only AGNT scripts, the workspace and session directory. It does
-not copy or mount llama.cpp, GGUF models or Ollama model storage. Inference
-remains a separate service started with run_inference_container.sh.
+The launcher creates a workspace or host-runner container from an existing
+dev-tools image. It bind-mounts only AGNT scripts, the workspace and session
+directory. The host runner can use llama.cpp source and models through the
+dedicated run_inference_container.sh launcher.
 
 The launcher does not pull an image unless --pull-image is explicitly supplied.
 EOF
@@ -274,6 +274,36 @@ if [[ "$PULL_IMAGE" == "1" ]]; then
     else
         echo "Pulling explicitly requested container image: $CONTAINER_IMAGE"
         "$CONTAINER_RUNTIME" pull "$CONTAINER_IMAGE"
+    fi
+fi
+
+if [[ "$PULL_IMAGE" != "1" && "$DRY_RUN" != "1" ]] && ! image_exists; then
+    if [[ -t 0 ]]; then
+        echo "The dev-tools category image is not available locally:"
+        echo "  $CONTAINER_IMAGE"
+        echo "  1) Reuse or create it with dev-control"
+        echo "  2) Use host setup instead"
+        echo "  3) Cancel"
+        read -r -p "Fallback [1]: " fallback_choice
+        case "${fallback_choice:-1}" in
+            1)
+                echo "Create the dev-tools image with dev-control:"
+                echo "  dc-contain --base --dev-tools --defaults"
+                echo "  dc-contain --img --dev-tools"
+                exit 0
+                ;;
+            2)
+                echo "Use the host fallback:"
+                echo "  ./install.sh --interactive --mode host"
+                echo "WARNING: host mode changes host packages or services."
+                echo "Undo host build cleanup with: ./cleanup.sh --remove-host-deps --remove-mcp-config"
+                exit 0
+                ;;
+            *)
+                echo "Container setup cancelled."
+                exit 0
+                ;;
+        esac
     fi
 fi
 
