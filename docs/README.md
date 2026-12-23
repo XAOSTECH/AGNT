@@ -63,6 +63,13 @@ If `devcontrol/dev-tools:latest` is missing, interactive setup offers to:
 
 The host fallback changes host packages or services. Undo host build cleanup with `./cleanup.sh --remove-host-deps --remove-mcp-config`, remove optional llama.cpp source/build separately, and remove host Ollama only if no longer wanted.
 
+Container setup exposes these profiles:
+
+- `dev-tools` - reuse `devcontrol/dev-tools:latest`; preferred;
+- `ubuntu26.04` - build an Ubuntu 26.04 standalone runner;
+- `cuda` - build from an operator-selected CUDA base image;
+- `lightweight` - build a smaller Ubuntu 26.04 runner.
+
 Prepare llama.cpp on the host and repair missing build tools:
 
 ```bash
@@ -85,11 +92,12 @@ Configure an already-running OpenAI-compatible endpoint without provider credent
     --api-url http://127.0.0.1:1234/v1/chat/completions
 ```
 
-Create the llama.cpp host runner container:
+Create the llama.cpp host runner container with the dev-tools profile:
 
 ```bash
 ./install.sh --runtime llama --mode container \
     --container-runtime podman \
+    --container-profile dev-tools \
     --model Ministral-8B-Instruct-2410-Q5_K_M.gguf
 ```
 
@@ -98,6 +106,7 @@ Create the Ollama host runner container and install Ollama inside it:
 ```bash
 ./install.sh --runtime ollama --mode container \
     --container-runtime podman \
+    --container-profile dev-tools \
     --ollama-model mistral \
     --install-ollama --pull-model
 ```
@@ -107,6 +116,7 @@ Use Docker instead of Podman where Docker is the available engine:
 ```bash
 ./install.sh --runtime llama --mode container \
     --container-runtime docker \
+    --container-profile dev-tools \
     --pull-image --recreate-container
 ```
 
@@ -114,7 +124,7 @@ Use Docker instead of Podman where Docker is the available engine:
 
 After installation, attach VS Code with `Dev Containers: Attach to Running Container` and select `agnt-host`.
 
-The active [.devcontainer/devcontainer.json](../../.devcontainer/devcontainer.json) already mounts the AGNT workspace and points its AGNT endpoint through `host.containers.internal`. No change to that file is required for AGNT. Attach VS Code chat to `agnt-host` or keep using the existing AGNT devcontainer and set the chat provider endpoint to the host runner port.
+AGNT does not require or edit a project devcontainer. The workspace container is managed by the operator or by dev-control. Attach VS Code chat to `agnt-host` or point the chat provider to the host runner from the existing workspace container.
 
 Enter the runner directly:
 
@@ -129,7 +139,7 @@ Use `--check` or `--dry-run` before changing an unfamiliar host:
 
 ```bash
 ./install.sh --check
-./install.sh --runtime llama --mode both --dry-run
+./install.sh --runtime llama --mode container --dry-run
 ```
 
 Pulling a container image is explicit:
@@ -142,7 +152,62 @@ Pulling a container image is explicit:
 
 The dev-tools category image is used as-is. AGNT does not add GPU flags or install host resource packages. Podman and Docker containers created from the existing dev-tools image keep the resource passthrough already configured on this host.
 
+## Dev-control and standalone container templates
+
+Dev-control owns reusable workspace/devcontainer image generation. AGNT does not generate or overwrite a project `.devcontainer` directory.
+
+The relevant dev-control workflow is:
+
+- [Container generator documentation](https://github.com/XAOSTECH/dev-control/blob/main/docs/README.md#dc-container--devcontainer-generator)
+- [Container generator script](https://github.com/XAOSTECH/dev-control/blob/main/scripts/containerise.sh)
+- [Dev-Control installation guide](https://github.com/XAOSTECH/dev-control/blob/main/docs/INSTALL.md)
+
+Build the reusable dev-tools image only when it is missing locally:
+
+```bash
+dc contain --base --dev-tools --defaults
+dc contain --img --dev-tools
+```
+
+AGNT also ships operator-readable standalone profiles:
+
+- [dev-tools devcontainer reference](./templates/dev-tools.devcontainer.json.example)
+- [Ubuntu 26.04 Containerfile](./templates/ubuntu26.04.Containerfile)
+- [CUDA Containerfile](./templates/cuda.Containerfile)
+- [Lightweight Containerfile](./templates/lightweight.Containerfile)
+
+Use or build a standalone profile explicitly:
+
+```bash
+./containerise.sh --profile ubuntu26.04 --runtime llama --dry-run
+./containerise.sh --profile ubuntu26.04 --runtime llama --build-llama
+
+./containerise.sh --profile lightweight --runtime ollama --install-ollama --pull-model --dry-run
+
+./containerise.sh \
+    --profile cuda \
+    --runtime llama \
+    --cuda-base-image docker.io/nvidia/cuda:TAG-ubuntu26.04 \
+    --dry-run
+```
+
+CUDA requires an operator-selected base image. AGNT does not guess or download a CUDA image tag.
+
 ## Clean up the earlier runner
+
+Preview removal of all AGNT containers and host runtime setup:
+
+```bash
+./cleanup.sh --all --dry-run
+./cleanup.sh --all
+```
+
+`--all` retains model, session and Ollama state. Remove everything, including model/session state, with:
+
+```bash
+./cleanup.sh --purge --dry-run
+./cleanup.sh --purge
+```
 
 Inspect the known AGNT containers before removal:
 
@@ -250,6 +315,8 @@ Useful environment overrides:
 Ollama is a redundant inference runtime and does not depend on a llama.cpp checkout. Container mode installs Ollama inside `agnt-host`; host mode installs Ollama on the host.
 
 The installer detects missing `curl` and `zstd` prerequisites. Host mode installs them through the host package manager. Container mode installs them inside `agnt-host` without changing the host.
+
+Container setup shows each stage with an `[agnt-host]` prefix: dependency checks, package installation, Ollama binary verification, service startup and model pull.
 
 ```bash
 ./install.sh --runtime ollama --mode container \
@@ -361,8 +428,6 @@ The defaults are:
 Set `AGNT_APPROVAL_MODE=allow` only when operator approval is deliberately outside the process. Set `AGNT_MCP_ALLOW_EXEC=1` only for commands that should include build or test executables.
 
 ## Container boundary
-
-The active [.devcontainer/devcontainer.json](../../.devcontainer/devcontainer.json) manages the AGNT workspace and already mounts the AGNT scripts. It does not need to be changed for the host runner.
 
 `agnt-host` reuses `devcontrol/dev-tools:latest` and publishes its inference endpoint on the host loopback. It only mounts AGNT scripts, source and model/cache state required by the selected runtime.
 
