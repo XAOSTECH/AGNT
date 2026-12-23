@@ -591,9 +591,15 @@ estimate_complexity() {
     local wc
     wc="$(echo "$prompt" | wc -w)"
     local modify_pat='creat|writ|edit|replac|delet|remov|refactor|implement|fix|build|deploy|install|commit|patch|generat|format|setup|init|clone|merge|push|pull|renam|mov'
+    # tech_stems: partial match OK – "direct" matches directory/directories, "folder" unambiguous
+    local tech_stems='direct|folder'
+    # tech_words: whole-word only – avoids "run" ⊂ "RUNNER", "test" ⊂ "latest", "file" ≠ "files"
+    local tech_words='files?|code|scripts?|git|test|run|exec'
 
-    # Short prompt with no modification or technical signals → trivial
-    if [[ "$wc" -le 15 ]] && ! echo "$prompt" | grep -qiE "${modify_pat}|file|code|script|direct|folder|git|test|run|exec"; then
+    # Short prompt with no modification stems and no technical signals → trivial
+    if [[ "$wc" -le 15 ]] \
+        && ! echo "$prompt" | grep -qiE "$modify_pat|$tech_stems" \
+        && ! echo "$prompt" | grep -qwiE "$tech_words"; then
         echo "trivial"; return
     fi
 
@@ -701,7 +707,7 @@ process_turn() {
     while [[ "$iteration" -lt "$MAX_ITERATIONS" ]]; do
         ((iteration += 1))
         if [[ "$RESULT_ONLY" == "0" ]]; then
-            echo -e "\n\033[1;30mThinking (step $iteration/$MAX_ITERATIONS, $(( $(date +%s) - turn_start ))s elapsed)...\033[0m"
+            echo -e "\n\033[0;37mThinking (step $iteration/$MAX_ITERATIONS, $(( $(date +%s) - turn_start ))s elapsed)...\033[0m"
         fi
 
         trim_context
@@ -892,12 +898,8 @@ process_turn() {
 
 COMPLEXITY="${AGNT_COMPLEXITY:-}"
 if [[ -z "$COMPLEXITY" ]] && [[ ${#POSITIONAL[@]} -gt 0 ]]; then
-    if [[ "$(jq 'length' <<<"$MESSAGES")" -le 1 ]]; then
-        [[ "$RESULT_ONLY" == "0" ]] && echo -e "\033[1;30m[checking task complexity...]\033[0m"
-        COMPLEXITY="$(estimate_complexity "$(printf '%s ' "${POSITIONAL[@]}")")"
-    else
-        COMPLEXITY="complex"
-    fi
+    [[ "$RESULT_ONLY" == "0" ]] && echo -e "\033[0;37m[checking task complexity...]\033[0m"
+    COMPLEXITY="$(estimate_complexity "$(printf '%s ' "${POSITIONAL[@]}")")"
 fi
 COMPLEXITY="${COMPLEXITY:-complex}"
 
@@ -913,14 +915,17 @@ fi
 
 case "$COMPLEXITY" in
     trivial)
-        SYSTEM_PROMPT="You are a helpful assistant. Reply directly in plain text without tool calls."
         TOOLS='[]'
         MAX_ITERATIONS=1
-        MESSAGES="$(jq -c --arg sys "$SYSTEM_PROMPT" '
-            if length > 0 and .[0].role == "system" then .[0].content = $sys
-            else [{role:"system",content:$sys}] + .
-            end
-        ' <<<"$MESSAGES")"
+        # Only reset the system prompt for sessions that have no prior conversation.
+        if [[ "$(jq 'length' <<<"$MESSAGES")" -le 1 ]]; then
+            SYSTEM_PROMPT="You are a helpful assistant. Reply directly in plain text without tool calls."
+            MESSAGES="$(jq -c --arg sys "$SYSTEM_PROMPT" '
+                if length > 0 and .[0].role == "system" then .[0].content = $sys
+                else [{role:"system",content:$sys}] + .
+                end
+            ' <<<"$MESSAGES")"
+        fi
         ;;
     moderate)
         TOOLS="$(jq -c '[.[]|select(.function.name|IN("list_dir","file_read","sys_exec"))]' <<<"$TOOLS")"
