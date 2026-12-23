@@ -1,5 +1,5 @@
 {
-  "servers": {
+  "mcpServers": {
     "agnt": {
       "type": "stdio",
       "command": "/bin/bash",
@@ -10,8 +10,11 @@
       ],
       "env": {
         "AGNT_WORKSPACE": "/workspaces/AGNT",
-        "AGNT_APPROVAL_MODE": "ask"
-      }
+        "AGNT_APPROVAL_MODE": "ask",
+        "AGNT_API_URL": "http://host.containers.internal:11434/v1/chat/completions"
+      },
+      "cwd": "/workspaces/AGNT",
+      "tools": ["*"]
     }
   }
 }

@@ -176,14 +176,28 @@ Example:
 
 AGNT does not replace or attach to VS Code's Copilot model. The VS Code Chat provider may use a separate local OpenAI-compatible endpoint, while `/opt/agnt/mcp_server.sh` supplies workspace file and shell tools to an MCP-enabled VS Code configuration.
 
-For an external VS Code workspace container, copy the MCP reference:
+For a one-shot VS Code setup, run:
 
 ```bash
-mkdir -p /workspaces/AGNT/.vscode
-cp /opt/agnt/vscode-mcp.json.example /workspaces/AGNT/.vscode/mcp.json
+./vscode-setup.sh \
+    --workspace /workspaces/AGNT \
+    --chat-url http://host.containers.internal:11434/v1/chat/completions \
+    --model mistral
 ```
 
-If the template is not mounted inside the workspace container, copy [vscode-mcp.json.example](./templates/vscode-mcp.json.example) from the AGNT checkout. Set `AGNT_WORKSPACE` to the mounted workspace path used by that container.
+On the host rather than inside a container, omit `--chat-url` to use `http://127.0.0.1:11434/v1/chat/completions`.
+
+The script writes:
+
+- `<workspace>/.mcp.json` for the native workspace MCP server
+- `~/.config/Code/User/chatLanguageModels.json` for the Custom Endpoint model
+
+The chat model uses a dummy `apiKey: "ollama"` value. Ollama ignores authentication; no secret or provider key is used.
+
+Ready-to-copy references:
+
+- [MCP config](./templates/vscode-mcp.json.example)
+- [Chat model config](./templates/chatLanguageModels.json.example)
 
 The installer saves local configuration in `config.env` and `~/.config/agnt/config.env`. Neither file is a credential store. Model GGUF files and Ollama model downloads remain operator-controlled.
 
@@ -225,6 +239,7 @@ AGNT also ships operator-readable standalone profiles:
 
 - [dev-tools devcontainer reference](./templates/dev-tools.devcontainer.json.example)
 - [VS Code MCP reference](./templates/vscode-mcp.json.example)
+- [VS Code Chat model reference](./templates/chatLanguageModels.json.example)
 - [Ubuntu 26.04 Containerfile](./templates/ubuntu26.04.Containerfile)
 - [CUDA Containerfile](./templates/cuda.Containerfile)
 - [Lightweight Containerfile](./templates/lightweight.Containerfile)
