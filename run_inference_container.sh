@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# HOST-ORCHESTRATION-ONLY: manages the agnt-host inference container.
+# All agent work (inference, file ops, compilation) runs inside containers.
+# This script uses podman/docker to create, start, configure, and check
+# the agnt-host container. It does not perform any agent-level work itself.
 
 set -euo pipefail
 

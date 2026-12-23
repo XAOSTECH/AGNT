@@ -127,6 +127,15 @@ if [[ ! -d "$WORKSPACE" ]]; then
 fi
 WORKSPACE="$(cd -- "$WORKSPACE" && pwd -P)"
 
+if ! in_container; then
+    cat >&2 <<'EOF'
+[vscode-setup] This script must run inside the PRC devcontainer.
+Open a VS Code terminal (already inside the devcontainer) and run:
+  bash /workspaces/PRC/AGNT/vscode-setup.sh [options]
+EOF
+    exit 1
+fi
+
 if [[ -z "$CHAT_URL" ]]; then
     CHAT_URL="http://host.containers.internal:11434/v1/chat/completions"
 fi

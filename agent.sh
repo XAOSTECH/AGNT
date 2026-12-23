@@ -170,7 +170,7 @@ in_container() {
     [[ -f /.dockerenv || -f /run/.containerenv ]]
 }
 
-if [[ "${AGNT_MODE:-host}" == "container" ]] \
+if [[ "${AGNT_MODE:-container}" == "container" ]] \
     && [[ "${AGNT_RUNNING_IN_CONTAINER:-0}" != "1" ]] \
     && ! in_container \
     && [[ -z "${AGNT_AGENT_NO_REEXEC:-}" ]]; then
@@ -713,7 +713,7 @@ process_turn() {
     while [[ "$iteration" -lt "$MAX_ITERATIONS" ]]; do
         ((iteration += 1))
         if [[ "$RESULT_ONLY" == "0" ]]; then
-            echo -e "\n\033[0;37mThinking (step $iteration/$MAX_ITERATIONS, $(($(date +%s) - turn_start))s elapsed)...\033[0m"
+            echo -e "\n\033[0;37mThinking (step $iteration/$MAX_ITERATIONS)...\033[0m"
         fi
 
         trim_context
@@ -732,6 +732,7 @@ process_turn() {
                 '{messages:$msgs,tools:$tools,temperature:0.15}')"
         fi
 
+        local step_start; step_start="$(date +%s)"
         local response
         local http_status=""
         local http_body=""
@@ -760,6 +761,8 @@ process_turn() {
             echo -e "\033[1;31m[Payload]\033[0m $payload"
             break
         fi
+
+        local step_elapsed; step_elapsed="$(( $(date +%s) - step_start ))"
 
         if ! jq -e 'type == "object"' >/dev/null 2>&1 <<<"$response"; then
             echo -e "\033[1;31m[Error]\033[0m The endpoint returned invalid JSON."
@@ -815,7 +818,7 @@ process_turn() {
             if [[ "$RESULT_ONLY" == "0" ]]; then
                 local tool_detail
                 tool_detail="$(jq -r 'to_entries|map("\(.key)=\(.value|tostring|if length>50 then .[0:50]+"…" else . end)")|join(" ")' <<<"$tool_args" 2>/dev/null || true)"
-                echo -e "\033[1;36m[Tool]\033[0m $tool_name${tool_detail:+ ($tool_detail)}"
+                echo -e "\033[1;36m[Tool]\033[0m $tool_name${tool_detail:+ ($tool_detail)} \033[0;37m[${step_elapsed}s]\033[0m"
             fi
             ((MCP_REQUEST_ID += 1))
             MCP_CALL="$(jq -nc \
@@ -882,7 +885,7 @@ process_turn() {
         if [[ "$RESULT_ONLY" == "1" ]]; then
             printf '%s\n' "$ai_out"
         else
-            echo -e "\n\033[1;35m[Agent]\033[0m:\n$ai_out"
+            echo -e "\n\033[1;35m[Agent]\033[0m (${step_elapsed}s):\n$ai_out"
         fi
         MESSAGES="$(jq -c --arg ai "$ai_out" '
             . + [{"role":"assistant","content":$ai}]
