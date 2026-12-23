@@ -40,7 +40,11 @@ fi
 
 LOCAL_LLM_API="${AGNT_API_URL:-${LLAMA_API_URL:-http://127.0.0.1:9931/v1/chat/completions}}"
 MCP_SERVER="${AGNT_MCP_SERVER:-$SCRIPT_DIR/mcp_server.sh}"
-SESSIONS_DIR="${AGNT_SESSIONS_DIR:-$AGNT_DIR/sessions}"
+if [[ -f /.dockerenv || -f /run/.containerenv || "${AGNT_RUNNING_IN_CONTAINER:-0}" == "1" ]]; then
+    SESSIONS_DIR="${AGNT_SESSIONS_DIR:-/opt/agnt/sessions}"
+else
+    SESSIONS_DIR="${AGNT_SESSIONS_DIR:-$AGNT_DIR/sessions}"
+fi
 SESSION_ID="${AGNT_SESSION_ID:-default}"
 WORKSPACE="${AGNT_WORKSPACE:-$PWD}"
 APPROVAL_MODE="${AGNT_APPROVAL_MODE:-ask}"
@@ -408,6 +412,9 @@ TOOLS="$(jq -nc '[
 ]')"
 
 mkdir -p -- "$SESSION_DIR"
+if [[ -f /.dockerenv || -f /run/.containerenv || "${AGNT_RUNNING_IN_CONTAINER:-0}" == "1" ]]; then
+    chmod u+rwx,g+rwx,o-rwx "$SESSION_DIR" 2>/dev/null || true
+fi
 
 if [[ "$CLEAR_SESSION" == "1" ]]; then
     rm -f -- "$MESSAGES_FILE" "$STATE_FILE"
@@ -433,6 +440,10 @@ if [[ ! -f "$TRANSCRIPT_FILE" ]]; then
 fi
 
 save_state() {
+    if [[ ! -w "$SESSION_DIR" ]] || [[ -e "$MESSAGES_FILE" && ! -w "$MESSAGES_FILE" ]]; then
+        echo "agent.sh: session directory is not writable: $SESSION_DIR" >&2
+        exit 1
+    fi
     jq -c . >"$MESSAGES_FILE.tmp" <<<"$MESSAGES"
     mv -- "$MESSAGES_FILE.tmp" "$MESSAGES_FILE"
 
@@ -656,21 +667,40 @@ process_turn() {
                 --argjson msgs "$MESSAGES" \
                 --argjson tools "$TOOLS" \
                 --arg model "$MODEL_NAME" \
-                '{model:$model,messages:$msgs,tools:$tools,parallel_tool_calls:false,temperature:0.15,max_tokens:4096}')"
+                '{model:$model,messages:$msgs,tools:$tools,temperature:0.15}')"
         else
             payload="$(jq -nc \
                 --argjson msgs "$MESSAGES" \
                 --argjson tools "$TOOLS" \
-                '{messages:$msgs,tools:$tools,parallel_tool_calls:false,temperature:0.15,max_tokens:4096}')"
+                '{messages:$msgs,tools:$tools,temperature:0.15}')"
         fi
 
         local response
-        if ! response="$(curl --fail-with-body --silent --show-error \
+        local http_status=""
+        local http_body=""
+        local http_output
+        if http_output="$(curl --silent --show-error \
             --max-time "$API_TIMEOUT" \
+            --write-out $'\n%{http_code}' \
             --header "Content-Type: application/json" \
             --data-binary "$payload" \
             "$LOCAL_LLM_API")"; then
+            http_status="${http_output##*$'\n'}"
+            http_body="${http_output%$'\n'*}"
+            if [[ "$http_status" == "200" ]]; then
+                response="$http_body"
+            else
+                echo -e "\033[1;31m[Error]\033[0m The local LLM endpoint returned HTTP $http_status."
+                if [[ -n "$http_body" ]]; then
+                    echo -e "\033[1;31m[Response]\033[0m $http_body"
+                    append_transcript "error" "HTTP $http_status: $http_body"
+                fi
+                break
+            fi
+        else
             echo -e "\033[1;31m[Error]\033[0m The local LLM endpoint request failed."
+            echo -e "\033[1;31m[URL]\033[0m $LOCAL_LLM_API"
+            echo -e "\033[1;31m[Payload]\033[0m $payload"
             break
         fi
 

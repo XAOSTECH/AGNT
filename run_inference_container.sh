@@ -525,11 +525,11 @@ echo "[agnt] target=container name=$CONTAINER_NAME runtime=$CONTAINER_RUNTIME"
 
 prune_stale_runner_storage() {
     if [[ "$DRY_RUN" == "1" ]]; then
-        echo "[agnt] prune preview: stale AGNT containers and unused images"
+        echo "[agnt] prune preview: stale AGNT containers"
         return 0
     fi
 
-    echo "[agnt] pruning stale containers and unused images"
+    echo "[agnt] pruning stale AGNT containers"
     local stale
     if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
         mapfile -t stale < <(
@@ -696,8 +696,6 @@ mkdir -p -- \
     "$CACHE_DIR" \
     "$SESSIONS_DIR"
 
-chmod u+rwx,g+rwx,o-rwx "$SESSIONS_DIR" 2>/dev/null || true
-
 if [[ -n "$SESSIONS_DIR" ]]; then
     chmod u+rwx,g+rwx,o-rwx "$SESSIONS_DIR" 2>/dev/null || true
 fi
@@ -827,22 +825,6 @@ else
         "${RUNNER_ENV_ARGS[@]}" \
         "$CONTAINER_IMAGE" \
         tail -f /dev/null
-fi
-
-if container_running; then
-    "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" \
-        bash --noprofile --norc -c \
-        'mkdir -p /opt/agnt/sessions &&
-         chown -R 1000:1000 /opt/agnt/sessions &&
-         chmod -R u+rwX,g+rwX,o-rwx /opt/agnt/sessions'
-fi
-
-if container_running; then
-    "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" \
-        bash --noprofile --norc -c \
-        'mkdir -p /opt/agnt/sessions &&
-         chown -R 1000:1000 /opt/agnt/sessions &&
-         chmod -R u+rwX,g+rwX,o-rwx /opt/agnt/sessions'
 fi
 
 if container_running; then

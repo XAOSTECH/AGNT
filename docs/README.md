@@ -159,6 +159,25 @@ podman inspect agnt-host --format '{{range .Mounts}}{{println .Source "=>" .Dest
 
 The mount list must include the selected workspace at `/workspace`.
 
+If the Chat Completions request returns HTTP 400, rerun with the same prompt and capture the response body:
+
+```bash
+curl -sS -i \
+    -H 'Content-Type: application/json' \
+    -d '{
+        "model": "mistral",
+        "messages": [
+            {"role":"system","content":"Reply exactly: CHAT_OK"},
+            {"role":"user","content":"Reply exactly: CHAT_OK"}
+        ],
+        "stream": false,
+        "temperature": 0.15
+    }' \
+    http://127.0.0.1:11434/v1/chat/completions
+```
+
+Do not repeat the model pull. Ollama can reuse `mistral` from `/root/.ollama`. Keep `AGNT_HOST` recreation out of the loop until the 400 response is identified.
+
 If `agnt-host` was recreated or Ollama was not installed in the new container:
 
 ```bash
