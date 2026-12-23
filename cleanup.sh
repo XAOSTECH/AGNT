@@ -13,6 +13,8 @@ Remove only known AGNT containers and optional host build artefacts.
 
 Options:
   --container-runtime podman|docker
+  --all
+  --purge
   --remove-agent-container
   --remove-inference-containers
   --remove-host-build
@@ -32,6 +34,10 @@ It does not stop arbitrary host processes. A listener PID must be supplied
 explicitly and is accepted only when the process arguments identify llama.cpp
 or Ollama.
 
+--all removes AGNT containers, host AGNT build/source/dependencies, saved
+AGNT configuration and host Ollama while retaining model/session state.
+--purge additionally removes model, session and Ollama state.
+
 Run --dry-run first.
 EOF
 }
@@ -48,10 +54,20 @@ REMOVE_OLLAMA_STATE=0
 REMOVE_MODEL_FILES=0
 REMOVE_SESSION_FILES=0
 HOST_LISTENER_PID=""
+REMOVE_ALL=0
+PURGE_ALL=0
 DRY_RUN=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --all)
+            REMOVE_ALL=1
+            shift
+            ;;
+        --purge)
+            PURGE_ALL=1
+            shift
+            ;;
         --container-runtime)
             [[ $# -ge 2 ]] || {
                 echo "cleanup.sh: --container-runtime requires podman or docker" >&2
@@ -123,6 +139,22 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+if [[ "$REMOVE_ALL" == "1" || "$PURGE_ALL" == "1" ]]; then
+    REMOVE_AGENT_CONTAINER=1
+    REMOVE_INFERENCE_CONTAINERS=1
+    REMOVE_HOST_BUILD=1
+    REMOVE_HOST_SOURCE=1
+    REMOVE_HOST_DEPS=1
+    REMOVE_MCP_CONFIG=1
+    REMOVE_HOST_OLLAMA=1
+fi
+
+if [[ "$PURGE_ALL" == "1" ]]; then
+    REMOVE_OLLAMA_STATE=1
+    REMOVE_MODEL_FILES=1
+    REMOVE_SESSION_FILES=1
+fi
 
 if [[ "$REMOVE_AGENT_CONTAINER" == "0"
     && "$REMOVE_INFERENCE_CONTAINERS" == "0"
@@ -342,14 +374,18 @@ remove_host_ollama() {
         return 1
     fi
 
-    local binary="/usr/local/bin/ollama"
+    local -a ollama_binaries=(
+        /usr/local/bin/ollama
+        /usr/bin/ollama
+        /opt/ollama/bin/ollama
+    )
     local system_unit="/etc/systemd/system/ollama.service"
     local packaged_unit="/lib/systemd/system/ollama.service"
     local user_unit="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/ollama.service"
 
     if [[ "$DRY_RUN" == "1" ]]; then
         echo "+ stop ollama systemd or user service when present"
-        for path in "$system_unit" "$packaged_unit" "$user_unit" "$binary"; do
+        for path in "$system_unit" "$packaged_unit" "$user_unit" "${ollama_binaries[@]}"; do
             if [[ -e "$path" ]]; then
                 echo "+ rm -f -- $path"
             else
@@ -368,7 +404,7 @@ remove_host_ollama() {
         fi
     fi
 
-    for path in "$system_unit" "$packaged_unit" "$binary"; do
+    for path in "$system_unit" "$packaged_unit" "${ollama_binaries[@]}"; do
         if [[ -e "$path" ]]; then
             run_privileged rm -f -- "$path"
             echo "Removed host Ollama path: $path"
@@ -444,6 +480,7 @@ remove_session_files() {
 }
 
 if [[ "$REMOVE_AGENT_CONTAINER" == "1" && -n "$CONTAINER_RUNTIME" ]]; then
+    echo "[cleanup] containers"
     remove_container "agnt-dev-tools"
     remove_container "agnt-host"
     remove_container "agnt-llama"
@@ -459,26 +496,32 @@ if [[ "$REMOVE_INFERENCE_CONTAINERS" == "1"
 fi
 
 if [[ "$REMOVE_HOST_DEPS" == "1" ]]; then
+    echo "[cleanup] host build dependencies"
     remove_host_build_dependencies
 fi
 
 if [[ "$REMOVE_MCP_CONFIG" == "1" ]]; then
+    echo "[cleanup] AGNT configuration"
     remove_mcp_configuration
 fi
 
 if [[ "$REMOVE_HOST_OLLAMA" == "1" ]]; then
+    echo "[cleanup] host Ollama"
     remove_host_ollama
 fi
 
 if [[ "$REMOVE_OLLAMA_STATE" == "1" ]]; then
+    echo "[cleanup] Ollama state"
     remove_ollama_state
 fi
 
 if [[ "$REMOVE_MODEL_FILES" == "1" ]]; then
+    echo "[cleanup] model files"
     remove_model_files
 fi
 
 if [[ "$REMOVE_SESSION_FILES" == "1" ]]; then
+    echo "[cleanup] session files"
     remove_session_files
 fi
 
@@ -487,6 +530,7 @@ if [[ -n "$HOST_LISTENER_PID" ]]; then
 fi
 
 if [[ "$REMOVE_HOST_BUILD" == "1" ]]; then
+    echo "[cleanup] llama.cpp build"
     local_build="$AGNT_DIR/llama.cpp/build"
     if [[ "$DRY_RUN" == "1" ]]; then
         echo "+ rm -rf -- $local_build"
@@ -499,6 +543,7 @@ if [[ "$REMOVE_HOST_BUILD" == "1" ]]; then
 fi
 
 if [[ "$REMOVE_HOST_SOURCE" == "1" ]]; then
+    echo "[cleanup] llama.cpp source"
     local_source="$AGNT_DIR/llama.cpp"
     if [[ "$DRY_RUN" == "1" ]]; then
         echo "+ rm -rf -- $local_source"
@@ -511,5 +556,15 @@ if [[ "$REMOVE_HOST_SOURCE" == "1" ]]; then
 fi
 
 if [[ "$REMOVE_HOST_BUILD" == "1" || "$REMOVE_HOST_SOURCE" == "1" ]]; then
-    echo "Model files and session files were not removed."
+    if [[ "$REMOVE_MODEL_FILES" != "1" && "$REMOVE_SESSION_FILES" != "1" ]]; then
+        echo "Model files and session files were not removed."
+    fi
+fi
+
+if [[ "$REMOVE_MODEL_FILES" == "1" || "$REMOVE_SESSION_FILES" == "1" || "$REMOVE_OLLAMA_STATE" == "1" ]]; then
+    if [[ "$DRY_RUN" != "1" ]]; then
+        echo "[cleanup] Explicit state removal complete."
+    fi
+elif [[ "$REMOVE_ALL" == "1" || "$PURGE_ALL" == "1" ]]; then
+    echo "[cleanup] Model, session and Ollama state retained unless explicit state options were supplied."
 fi
