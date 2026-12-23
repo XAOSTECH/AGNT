@@ -1,5 +1,22 @@
 # AGNT
 
+<p align="center">
+  <a href="https://github.com/XAOSTECH/AGNT"><img alt="GitHub repo" src="https://img.shields.io/badge/GitHub-XAOSTECH%2FAGNT-181717?style=for-the-badge&logo=github"></a>
+  <a href="https://github.com/XAOSTECH/AGNT/releases"><img alt="GitHub release" src="https://img.shields.io/github/v/release/XAOSTECH/AGNT?style=for-the-badge&logo=semantic-release&color=blue"></a>
+  <a href="https://github.com/XAOSTECH/AGNT/blob/main/LICENSE"><img alt="Licence" src="https://img.shields.io/badge/licence-GPL--3.0-green?style=for-the-badge"></a>
+</p>
+<p align="center">
+  <a href="https://github.com/XAOSTECH/AGNT/actions/workflows/bash-lint.yml"><img alt="CI Status" src="https://github.com/XAOSTECH/AGNT/actions/workflows/bash-lint.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/XAOSTECH/AGNT/issues"><img alt="Issues" src="https://img.shields.io/github/issues/XAOSTECH/AGNT?style=flat-square&logo=github&color=yellow"></a>
+  <a href="https://github.com/XAOSTECH/AGNT/pulls"><img alt="Pull Requests" src="https://img.shields.io/github/issues-pr/XAOSTECH/AGNT?style=flat-square&logo=github&color=purple"></a>
+  <a href="https://github.com/XAOSTECH/AGNT/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/XAOSTECH/AGNT?style=flat-square&logo=github&color=gold"></a>
+</p>
+<p align="center">
+  <img alt="Last Commit" src="https://img.shields.io/github/last-commit/XAOSTECH/AGNT?style=flat-square&logo=git&colour=blue">
+  <img alt="Stability" src="https://img.shields.io/badge/stability-experimental-orange?style=flat-square">
+  <img alt="Maintenance" src="https://img.shields.io/maintenance/yes/2026?style=flat-square">
+</p>
+
 AGNT is a host-managed local coding-agent runner. It keeps inference, model files, prompt caches and the selected runtime on the host.
 
 It does not use BYOK, cloud API keys or model-provider credentials. A Hugging Face key is not required for manually downloaded GGUF files.
@@ -457,6 +474,9 @@ The parent agent can spawn bounded sub-agents for independent subtasks:
 
 Sub-agent defaults:
 
+- `AGNT_CONTEXT_MESSAGES=80`
+- `AGNT_COMPACT_CONTEXT_MESSAGES=40`
+- `AGNT_COMPACT_KEEP_MESSAGES=12`
 - `AGNT_ALLOW_SUBAGENTS=1`
 - `AGNT_MAX_SUBAGENTS=3`
 - `AGNT_MAX_SUBAGENT_DEPTH=2`
@@ -467,6 +487,8 @@ Sub-agent defaults:
 - `AGNT_SUBAGENT_MAX_OUTPUT=16384`
 
 Set `AGNT_ALLOW_SUBAGENTS=0` to disable delegation completely. Set `AGNT_MAX_SUBAGENT_DEPTH=1` to allow one sub-agent level without grandchildren.
+
+When active context reaches `AGNT_COMPACT_CONTEXT_MESSAGES`, AGNT asks the same selected endpoint for a concise technical summary, preserves the system prompt and the newest `AGNT_COMPACT_KEEP_MESSAGES` turns, and writes the compaction event to the transcript. If summarisation fails, it falls back to retaining the system prompt and newest `AGNT_CONTEXT_MESSAGES` turns.
 
 Sub-agent sessions are stored below the parent session:
 
