@@ -126,10 +126,10 @@ in_container() {
     [[ -f /.dockerenv || -f /run/.containerenv ]]
 }
 
-if [[ "${AGNT_MODE:-host}" == "container" ]] &&
-    [[ "${AGNT_RUNNING_IN_CONTAINER:-0}" != "1" ]] &&
-    ! in_container &&
-    [[ -z "${AGNT_AGENT_NO_REEXEC:-}" ]]; then
+if [[ "${AGNT_MODE:-host}" == "container" ]] \
+    && [[ "${AGNT_RUNNING_IN_CONTAINER:-0}" != "1" ]] \
+    && ! in_container \
+    && [[ -z "${AGNT_AGENT_NO_REEXEC:-}" ]]; then
     if [[ ! -d "$WORKSPACE" ]]; then
         echo "agent.sh: workspace not found: $WORKSPACE" >&2
         exit 2
