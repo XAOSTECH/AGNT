@@ -256,6 +256,88 @@ wait_for_health() {
     return 1
 }
 
+prepare_container_ollama_dependencies() {
+    if "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" sh -lc 'command -v curl >/dev/null 2>&1 && command -v zstd >/dev/null 2>&1'; then
+        echo "Ollama container dependencies are ready."
+        return 0
+    fi
+
+    echo "Installing Ollama container dependencies: curl and zstd."
+    if "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" sh -lc 'command -v apt-get >/dev/null 2>&1'; then
+        "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" sh -lc \
+            'DEBIAN_FRONTEND=noninteractive apt-get update &&
+             DEBIAN_FRONTEND=noninteractive apt-get install -y curl zstd tar ca-certificates'
+    elif "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" sh -lc 'command -v dnf >/dev/null 2>&1'; then
+        "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" sh -lc \
+            'dnf install -y curl zstd tar ca-certificates'
+    elif "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" sh -lc 'command -v pacman >/dev/null 2>&1'; then
+        "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" sh -lc \
+            'pacman -Sy --needed --noconfirm curl zstd tar ca-certificates'
+    elif "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" sh -lc 'command -v zypper >/dev/null 2>&1'; then
+        "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" sh -lc \
+            'zypper install -y curl zstd tar ca-certificates'
+    elif "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" sh -lc 'command -v apk >/dev/null 2>&1'; then
+        "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" sh -lc \
+            'apk add curl zstd tar ca-certificates'
+    else
+        echo "No supported package manager was found in agnt-host." >&2
+        echo "Install curl and zstd inside agnt-host, then rerun this command." >&2
+        return 1
+    fi
+
+    if ! "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" sh -lc 'command -v curl >/dev/null 2>&1 && command -v zstd >/dev/null 2>&1'; then
+        echo "Ollama container dependencies are still missing after package installation." >&2
+        return 1
+    fi
+}
+
+prepare_container_llama_dependencies() {
+    if "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" sh -lc \
+        'command -v c++ >/dev/null 2>&1 &&
+         command -v cmake >/dev/null 2>&1 &&
+         command -v ninja >/dev/null 2>&1 &&
+         command -v git >/dev/null 2>&1 &&
+         command -v curl >/dev/null 2>&1 &&
+         command -v zstd >/dev/null 2>&1'; then
+        echo "llama.cpp container build dependencies are ready."
+        return 0
+    fi
+
+    echo "Installing llama.cpp container build dependencies."
+    if "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" sh -lc 'command -v apt-get >/dev/null 2>&1'; then
+        "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" sh -lc \
+            'DEBIAN_FRONTEND=noninteractive apt-get update &&
+             DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake ninja-build pkg-config curl git zstd ca-certificates'
+    elif "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" sh -lc 'command -v dnf >/dev/null 2>&1'; then
+        "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" sh -lc \
+            'dnf install -y gcc gcc-c++ cmake ninja-build pkgconf-pkg-config curl git zstd ca-certificates'
+    elif "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" sh -lc 'command -v pacman >/dev/null 2>&1'; then
+        "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" sh -lc \
+            'pacman -Sy --needed --noconfirm base-devel cmake ninja pkgconf curl git zstd ca-certificates'
+    elif "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" sh -lc 'command -v zypper >/dev/null 2>&1'; then
+        "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" sh -lc \
+            'zypper install -y gcc gcc-c++ cmake ninja pkg-config curl git zstd ca-certificates'
+    elif "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" sh -lc 'command -v apk >/dev/null 2>&1'; then
+        "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" sh -lc \
+            'apk add build-base cmake ninja pkgconf curl git zstd ca-certificates'
+    else
+        echo "No supported package manager was found in agnt-host." >&2
+        echo "Install GCC/G++, CMake, Ninja, pkg-config, curl, Git and zstd manually." >&2
+        return 1
+    fi
+
+    if ! "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" sh -lc \
+        'command -v c++ >/dev/null 2>&1 &&
+         command -v cmake >/dev/null 2>&1 &&
+         command -v ninja >/dev/null 2>&1 &&
+         command -v git >/dev/null 2>&1 &&
+         command -v curl >/dev/null 2>&1 &&
+         command -v zstd >/dev/null 2>&1'; then
+        echo "llama.cpp container build dependencies are still missing." >&2
+        return 1
+    fi
+}
+
 echo "Runtime: $RUNTIME"
 echo "Image: $CONTAINER_IMAGE"
 echo "Container: $CONTAINER_NAME"
@@ -325,9 +407,20 @@ if [[ "$DRY_RUN" == "1" ]]; then
         echo "+ bind: $MODELS_DIR:/models:ro"
         echo "+ bind: $CACHE_DIR:/cache:rw"
         echo "+ publish: 127.0.0.1:$HOST_PORT:$CONTAINER_PORT"
+        if [[ "$BUILD_LLAMA" == "1" ]]; then
+            echo "+ ensure llama.cpp build packages"
+            echo "+ build llama-server inside $CONTAINER_NAME"
+        fi
     elif [[ "$RUNTIME" == "ollama" ]]; then
         echo "+ bind: $OLLAMA_MODELS_DIR:/root/.ollama:rw"
         echo "+ publish: 127.0.0.1:$HOST_PORT:$CONTAINER_PORT"
+        if [[ "$INSTALL_OLLAMA" == "1" ]]; then
+            echo "+ ensure container packages: curl zstd tar ca-certificates"
+            echo "+ install Ollama inside $CONTAINER_NAME"
+        fi
+        if [[ "$PULL_MODEL" == "1" && -n "$MODEL" ]]; then
+            echo "+ pull Ollama model: $MODEL"
+        fi
     fi
     echo "+ no resource flags or extra host package setup"
     exit 0
@@ -470,6 +563,7 @@ fi
 if [[ "$RUNTIME" == "llama" ]]; then
     llserver="/opt/agnt/llama.cpp/build/bin/llama-server"
     if [[ "$BUILD_LLAMA" == "1" ]]; then
+        prepare_container_llama_dependencies
         "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" \
             bash -lc 'if ! command -v cmake >/dev/null 2>&1 || ! command -v c++ >/dev/null 2>&1; then echo "llama.cpp build dependencies are missing from the dev-tools image." >&2; exit 1; fi; cmake -S /opt/agnt/llama.cpp -B /opt/agnt/llama.cpp/build -DCMAKE_BUILD_TYPE=Release; cmake --build /opt/agnt/llama.cpp/build --config Release --target llama-server -j'
     fi
@@ -524,7 +618,8 @@ elif [[ "$RUNTIME" == "ollama" ]]; then
     if ! "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" command -v ollama >/dev/null 2>&1; then
         if [[ "$INSTALL_OLLAMA" == "1" ]]; then
             echo "Installing Ollama inside agnt-host."
-            "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" \
+            prepare_container_ollama_dependencies
+            "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" \
                 bash -lc 'curl -fsSL https://ollama.com/install.sh | sh'
         else
             echo "Ollama is not installed in agnt-host." >&2
@@ -536,16 +631,17 @@ elif [[ "$RUNTIME" == "ollama" ]]; then
     fi
     "$CONTAINER_RUNTIME" exec -d \
         --env OLLAMA_HOST=0.0.0.0:11434 \
+        -u root \
         "$CONTAINER_NAME" \
         ollama serve
     if [[ "$PULL_MODEL" == "1" && -n "$MODEL" ]]; then
         for attempt in $(seq 1 30); do
-            if "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" curl -fsS --max-time 2 http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
+            if "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" curl -fsS --max-time 2 http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
                 break
             fi
             sleep 1
         done
-        "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" ollama pull "$MODEL"
+        "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" ollama pull "$MODEL"
     fi
 fi
 
