@@ -128,11 +128,7 @@ fi
 WORKSPACE="$(cd -- "$WORKSPACE" && pwd -P)"
 
 if [[ -z "$CHAT_URL" ]]; then
-    if in_container; then
-        CHAT_URL="http://host.containers.internal:11434/v1/chat/completions"
-    else
-        CHAT_URL="http://127.0.0.1:11434/v1/chat/completions"
-    fi
+    CHAT_URL="http://host.containers.internal:11434/v1/chat/completions"
 fi
 
 if [[ -z "$CHAT_MODELS_FILE" ]]; then
