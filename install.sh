@@ -32,7 +32,6 @@ Options:
   --model PATH
   --ollama-model NAME
   --api-url URL
-  --cuda|--cpu
   --install-build-deps
   --clone-llama
   --update-llama
@@ -49,11 +48,11 @@ Options:
   -h, --help
 
 Examples:
-  ./install.sh --runtime llama --mode host --install-build-deps --build-llama --cuda
+  ./install.sh --runtime llama --mode host --install-build-deps --build-llama
   ./install.sh --runtime ollama --mode host --install-ollama
   ./install.sh --runtime llama --mode container --container-runtime podman --container-smoke
   ./install.sh --runtime llama --mode container --container-runtime podman --start-inference
-  ./install.sh --runtime llama --mode both --install-build-deps --build-llama --cuda
+  ./install.sh --runtime llama --mode both --install-build-deps --build-llama
   ./install.sh --runtime openai --api-url http://127.0.0.1:1234/v1/chat/completions
 
 No model is downloaded or pulled by this script.
@@ -67,7 +66,6 @@ MODEL="${AGNT_MODEL:-}"
 OLLAMA_MODEL="${AGNT_OLLAMA_MODEL:-}"
 API_URL="${AGNT_API_URL:-}"
 API_URL_EXPLICIT=0
-CUDA_MODE="${AGNT_LLAMA_CUDA:-auto}"
 JOBS="${AGNT_JOBS:-$(nproc 2>/dev/null || printf '4')}"
 INSTALL_BUILD_DEPS=0
 CLONE_LLAMA=0
@@ -161,14 +159,6 @@ while [[ $# -gt 0 ]]; do
             API_URL="$2"
             API_URL_EXPLICIT=1
             shift 2
-            ;;
-        --cuda)
-            CUDA_MODE="cuda"
-            shift
-            ;;
-        --cpu)
-            CUDA_MODE="cpu"
-            shift
             ;;
         --install-build-deps)
             INSTALL_BUILD_DEPS=1
@@ -391,6 +381,63 @@ if [[ "$MODE" == "auto" ]]; then
     fi
 fi
 
+if [[ "$MODE" == "container" || "$MODE" == "both" ]] &&
+    [[ -n "$CONTAINER_RUNTIME" ]] &&
+    ! local_image_exists "$CONTAINER_RUNTIME" "$CONTAINER_IMAGE"; then
+    if [[ "$INTERACTIVE" == "1" && -t 0 && "$DRY_RUN" != "1" ]]; then
+        echo "The dev-tools category image is not available locally:"
+        echo "  $CONTAINER_IMAGE"
+        echo "Select the fallback:"
+        echo "  1) Install dependencies and run AGNT on the host"
+        echo "  2) Create the dev-tools image with dev-control"
+        echo "  3) Cancel"
+        read -r -p "Fallback [1]: " fallback_choice
+        case "${fallback_choice:-1}" in
+            1)
+                MODE="host"
+                echo "WARNING: host mode changes host packages or services."
+                echo "Undo host build cleanup with: ./cleanup.sh --remove-host-deps --remove-mcp-config"
+                echo "Undo host llama.cpp files with: ./cleanup.sh --remove-host-build --remove-host-source"
+                echo "Undo host Ollama installation with: ./cleanup.sh --remove-host-ollama"
+                if [[ "$RUNTIME" == "llama" ]]; then
+                    read -r -p "Install host build dependencies and build llama.cpp? [Y/n]: " host_build_choice
+                    case "${host_build_choice:-Y}" in
+                        [Yy]*)
+                            INSTALL_BUILD_DEPS=1
+                            CLONE_LLAMA=1
+                            BUILD_LLAMA=1
+                            ;;
+                    esac
+                elif [[ "$RUNTIME" == "ollama" ]]; then
+                    read -r -p "Install Ollama on the host? [Y/n]: " host_ollama_choice
+                    case "${host_ollama_choice:-Y}" in
+                        [Yy]*)
+                            INSTALL_OLLAMA=1
+                            ;;
+                    esac
+                fi
+                ;;
+            2)
+                echo "Create the dev-tools image with dev-control:"
+                echo "  dc-contain --base --dev-tools --defaults"
+                echo "  dc-contain --img --dev-tools"
+                echo "Then rerun:"
+                echo "  ./install.sh --runtime $RUNTIME --mode container"
+                exit 0
+                ;;
+            *)
+                echo "Container setup cancelled."
+                exit 0
+                ;;
+        esac
+    elif [[ "$DRY_RUN" != "1" ]]; then
+        echo "The dev-tools category image is not available locally: $CONTAINER_IMAGE" >&2
+        echo "Reuse or create it with dev-control, or use host fallback:" >&2
+        echo "  ./install.sh --interactive --mode host" >&2
+        exit 1
+    fi
+fi
+
 if [[ "$RUNTIME" == "openai" && -z "$API_URL" ]]; then
     echo "install.sh: openai runtime requires --api-url" >&2
     exit 2
@@ -425,11 +472,7 @@ print_status() {
         echo "Container runtime: ${CONTAINER_RUNTIME:-not found}"
         echo "Workspace image: $CONTAINER_IMAGE"
         if [[ "$START_INFERENCE" == "1" ]]; then
-            if [[ "$RUNTIME" == "llama" ]]; then
-                echo "Inference image: ${AGNT_LLAMA_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-cuda}"
-            elif [[ "$RUNTIME" == "ollama" ]]; then
-                echo "Inference image: ${AGNT_OLLAMA_IMAGE:-docker.io/ollama/ollama:latest}"
-            fi
+            echo "Host runner image: $CONTAINER_IMAGE"
         fi
     fi
 }
@@ -562,18 +605,7 @@ prepare_llama_source() {
             return 1
         fi
 
-        local -a cmake_args=(-DCMAKE_BUILD_TYPE=Release)
-        if [[ "$CUDA_MODE" == "cuda" ]]; then
-            cmake_args+=(-DGGML_CUDA=ON)
-        elif [[ "$CUDA_MODE" == "cpu" ]]; then
-            cmake_args+=(-DGGML_CUDA=OFF)
-        elif command -v nvcc >/dev/null 2>&1 || command -v nvidia-smi >/dev/null 2>&1; then
-            cmake_args+=(-DGGML_CUDA=ON)
-        else
-            cmake_args+=(-DGGML_CUDA=OFF)
-        fi
-
-        cmake -S "$llama_dir" -B "$llama_dir/build" "${cmake_args[@]}"
+        cmake -S "$llama_dir" -B "$llama_dir/build" -DCMAKE_BUILD_TYPE=Release
         cmake --build "$llama_dir/build" \
             --config Release \
             --target llama-server \
@@ -624,9 +656,6 @@ save_configuration() {
         printf 'export AGNT_CONTAINER_RUNTIME=%q\n' "$CONTAINER_RUNTIME"
         printf 'export AGNT_CONTAINER_IMAGE=%q\n' "$CONTAINER_IMAGE"
         printf 'export AGNT_START_INFERENCE=%q\n' "$START_INFERENCE"
-        printf 'export AGNT_LLAMA_IMAGE=%q\n' "${AGNT_LLAMA_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-cuda}"
-        printf 'export AGNT_OLLAMA_IMAGE=%q\n' "${AGNT_OLLAMA_IMAGE:-docker.io/ollama/ollama:latest}"
-        printf 'export AGNT_LLAMA_CUDA=%q\n' "$CUDA_MODE"
     } >"$REPO_CONFIG"
 
     cp -- "$REPO_CONFIG" "$USER_CONFIG"
@@ -676,16 +705,16 @@ else
             INFERENCE_ARGS=(
                 "$RUNTIME"
                 --container-runtime "$CONTAINER_RUNTIME"
+                --image "$CONTAINER_IMAGE"
             )
             if [[ "$RUNTIME" == "llama" ]]; then
-                LLAMA_IMAGE="${AGNT_LLAMA_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-cuda}"
-                INFERENCE_ARGS+=(--image "$LLAMA_IMAGE")
                 if [[ -n "$MODEL" ]]; then
                     INFERENCE_ARGS+=(--model "$MODEL")
                 fi
+                if [[ "$BUILD_LLAMA" == "1" || "$REBUILD_LLAMA" == "1" || "$CLONE_LLAMA" == "1" ]]; then
+                    INFERENCE_ARGS+=(--build-llama)
+                fi
             elif [[ "$RUNTIME" == "ollama" ]]; then
-                OLLAMA_IMAGE="${AGNT_OLLAMA_IMAGE:-docker.io/ollama/ollama:latest}"
-                INFERENCE_ARGS+=(--image "$OLLAMA_IMAGE")
                 if [[ -n "$OLLAMA_MODEL" ]]; then
                     INFERENCE_ARGS+=(--model "$OLLAMA_MODEL")
                 fi
@@ -737,10 +766,10 @@ echo
 echo "Next:"
 if [[ "$RUNTIME" == "llama" ]]; then
     echo "  Start dev-tools workspace: ./containerise.sh --runtime llama --recreate"
-    echo "  Optionally start inference: AGNT_MODEL=<GGUF> ./run_inference_container.sh llama --recreate"
+    echo "  Start host runner with the dev-tools image: AGNT_MODEL=<GGUF> ./run_inference_container.sh llama --recreate"
 elif [[ "$RUNTIME" == "ollama" ]]; then
     echo "  Start dev-tools workspace: ./containerise.sh --runtime ollama --recreate"
-    echo "  Optionally start inference: ./run_inference_container.sh ollama --recreate"
+    echo "  Start host runner with the dev-tools image: ./run_inference_container.sh ollama --recreate"
 else
     echo "  Start dev-tools workspace: ./containerise.sh --runtime openai --api-url $API_URL --recreate"
 fi
