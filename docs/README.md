@@ -370,6 +370,8 @@ Ollama model pulls require `--pull-model`; this script does not guess or downloa
 
 Model cache state is mounted at `AGNT_MODELS_DIR/ollama` and appears inside the runner at `/root/.ollama`. An existing model is detected with `ollama show`; it is not downloaded again. Interrupted pulls leave resumable Ollama blob state in that directory.
 
+The Ollama runtime is also persisted under `AGNT_DIR/runtime/ollama`, mounted at `/usr/local/lib/ollama`. Apt package archives and lists are persisted under `AGNT_DIR/cache/apt`; recreating `agnt-host` therefore avoids Ollama runtime and package/archive redownloads.
+
 Select Ollama from the agent with:
 
 ```bash
