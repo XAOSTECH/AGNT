@@ -6,6 +6,10 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 AGNT_DIR="${AGNT_DIR:-$SCRIPT_DIR}"
 USER_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/agnt/config.env"
 REPO_CONFIG="$AGNT_DIR/config.env"
+EXPLICIT_AGNT_API_URL="${AGNT_API_URL:-}"
+EXPLICIT_AGNT_MODE="${AGNT_MODE:-}"
+EXPLICIT_AGNT_WORKSPACE="${AGNT_WORKSPACE:-}"
+EXPLICIT_AGNT_RUNTIME="${AGNT_RUNTIME:-}"
 
 if [[ -f "$USER_CONFIG" ]]; then
     # shellcheck disable=SC1090
@@ -21,6 +25,19 @@ fi
 AGNT_DIR="$SCRIPT_DIR"
 REPO_CONFIG="$AGNT_DIR/config.env"
 
+if [[ -n "$EXPLICIT_AGNT_API_URL" ]]; then
+    AGNT_API_URL="$EXPLICIT_AGNT_API_URL"
+fi
+if [[ -n "$EXPLICIT_AGNT_MODE" ]]; then
+    AGNT_MODE="$EXPLICIT_AGNT_MODE"
+fi
+if [[ -n "$EXPLICIT_AGNT_WORKSPACE" ]]; then
+    AGNT_WORKSPACE="$EXPLICIT_AGNT_WORKSPACE"
+fi
+if [[ -n "$EXPLICIT_AGNT_RUNTIME" ]]; then
+    AGNT_RUNTIME="$EXPLICIT_AGNT_RUNTIME"
+fi
+
 LOCAL_LLM_API="${AGNT_API_URL:-${LLAMA_API_URL:-http://127.0.0.1:9931/v1/chat/completions}}"
 MCP_SERVER="${AGNT_MCP_SERVER:-$SCRIPT_DIR/mcp_server.sh}"
 SESSIONS_DIR="${AGNT_SESSIONS_DIR:-$AGNT_DIR/sessions}"
@@ -29,14 +46,35 @@ WORKSPACE="${AGNT_WORKSPACE:-$PWD}"
 APPROVAL_MODE="${AGNT_APPROVAL_MODE:-ask}"
 MAX_ITERATIONS="${AGNT_MAX_ITERATIONS:-15}"
 CONTEXT_MESSAGES="${AGNT_CONTEXT_MESSAGES:-80}"
+COMPACT_CONTEXT_MESSAGES="${AGNT_COMPACT_CONTEXT_MESSAGES:-40}"
+COMPACT_KEEP_MESSAGES="${AGNT_COMPACT_KEEP_MESSAGES:-12}"
 API_TIMEOUT="${AGNT_API_TIMEOUT:-3600}"
-MODEL_NAME="${AGNT_MODEL_NAME:-}"
+MODEL_NAME="${AGNT_MODEL_NAME:-${AGNT_OLLAMA_MODEL:-}}"
 RESULT_ONLY="${AGNT_RESULT_ONLY:-0}"
 SUBAGENT_DEPTH="${AGNT_SUBAGENT_DEPTH:-0}"
 MAX_SUBAGENT_DEPTH="${AGNT_MAX_SUBAGENT_DEPTH:-2}"
 PARENT_SESSION_ID="${AGNT_PARENT_SESSION_ID:-}"
 PARENT_SESSION_DIR="${AGNT_SUBAGENT_PARENT_DIR:-}"
 EXEC_TIMEOUT="${AGNT_MCP_EXEC_TIMEOUT:-30}"
+
+if [[ ! "$CONTEXT_MESSAGES" =~ ^[0-9]+$ ]] || [[ "$CONTEXT_MESSAGES" -lt 8 ]]; then
+    echo "agent.sh: AGNT_CONTEXT_MESSAGES must be an integer of at least 8." >&2
+    exit 2
+fi
+if [[ ! "$COMPACT_CONTEXT_MESSAGES" =~ ^[0-9]+$ ]] || [[ "$COMPACT_CONTEXT_MESSAGES" -lt 4 ]]; then
+    echo "agent.sh: AGNT_COMPACT_CONTEXT_MESSAGES must be an integer of at least 4." >&2
+    exit 2
+fi
+if [[ "$COMPACT_CONTEXT_MESSAGES" -ge "$CONTEXT_MESSAGES" ]]; then
+    COMPACT_CONTEXT_MESSAGES=$((CONTEXT_MESSAGES - 2))
+fi
+if [[ "$COMPACT_CONTEXT_MESSAGES" -lt 4 ]]; then
+    COMPACT_CONTEXT_MESSAGES=4
+fi
+if [[ ! "$COMPACT_KEEP_MESSAGES" =~ ^[0-9]+$ ]] || [[ "$COMPACT_KEEP_MESSAGES" -lt 4 ]]; then
+    echo "agent.sh: AGNT_COMPACT_KEEP_MESSAGES must be an integer of at least 4." >&2
+    exit 2
+fi
 
 usage() {
     cat <<EOF
@@ -62,6 +100,8 @@ Environment:
   AGNT_APPROVAL_MODE    ask, allow or deny
   AGNT_MAX_ITERATIONS   Maximum tool turns per prompt
   AGNT_CONTEXT_MESSAGES Maximum messages kept in active context
+  AGNT_COMPACT_CONTEXT_MESSAGES Messages that trigger automatic compaction
+  AGNT_COMPACT_KEEP_MESSAGES Recent messages retained after compaction
   AGNT_API_TIMEOUT      curl timeout in seconds
   AGNT_MODEL_NAME       Optional model field sent to the endpoint
   AGNT_SUBAGENT_DEPTH   Current delegation depth
@@ -403,7 +443,10 @@ save_state() {
         --arg parent "${PARENT_SESSION_ID:-}" \
         --argjson subagent_depth "$SUBAGENT_DEPTH" \
         --argjson messages "$(jq 'length' <<<"$MESSAGES")" \
-        '{session:$session,workspace:$workspace,updated_at:$updated,message_count:$messages,parent_session:(if $parent == "" then null else $parent end),subagent_depth:$subagent_depth}' \
+        --argjson context_messages "$CONTEXT_MESSAGES" \
+        --argjson compact_context_messages "$COMPACT_CONTEXT_MESSAGES" \
+        --argjson compact_keep_messages "$COMPACT_KEEP_MESSAGES" \
+        '{session:$session,workspace:$workspace,updated_at:$updated,message_count:$messages,parent_session:(if $parent == "" then null else $parent end),subagent_depth:$subagent_depth,context_messages:$context_messages,compact_context_messages:$compact_context_messages,compact_keep_messages:$compact_keep_messages}' \
         >"$STATE_FILE"
 }
 
@@ -419,13 +462,114 @@ append_transcript() {
         >>"$TRANSCRIPT_FILE"
 }
 
-trim_context() {
-    if [[ "$(jq 'length' <<<"$MESSAGES")" -gt "$CONTEXT_MESSAGES" ]]; then
-        local recent_count=$((CONTEXT_MESSAGES - 1))
-        MESSAGES="$(jq -c --argjson recent "$recent_count" '
-            .[0:1] + .[-$recent:]
-        ' <<<"$MESSAGES")"
+fallback_trim_context() {
+    local message_count
+    message_count="$(jq 'length' <<<"$MESSAGES")"
+    local recent_count=$((CONTEXT_MESSAGES - 1))
+    if [[ "$recent_count" -lt 4 ]]; then
+        recent_count=4
     fi
+    if [[ "$recent_count" -ge "$message_count" ]]; then
+        return 0
+    fi
+    MESSAGES="$(jq -c --argjson recent "$recent_count" '
+        .[0:1] + .[-$recent:]
+    ' <<<"$MESSAGES")"
+    append_transcript "context_fallback" "Fallback trimming retained the system prompt and newest $recent_count messages"
+    if [[ "$RESULT_ONLY" == "0" ]]; then
+        echo -e "\033[1;33m[Context]\033[0m Compaction was unavailable; retained the newest $recent_count messages."
+    fi
+    save_state
+}
+
+compact_context() {
+    local force="${1:-0}"
+    local message_count
+    message_count="$(jq 'length' <<<"$MESSAGES")"
+
+    if [[ "$force" == "0" ]] && [[ "$message_count" -le "$COMPACT_CONTEXT_MESSAGES" ]]; then
+        return 0
+    fi
+
+    local compact_keep="$COMPACT_KEEP_MESSAGES"
+    if [[ "$compact_keep" -lt 4 ]]; then
+        compact_keep=4
+    fi
+    if [[ "$compact_keep" -ge "$message_count" ]]; then
+        compact_keep=$((message_count - 2))
+    fi
+    if [[ "$compact_keep" -lt 2 ]]; then
+        if [[ "$force" == "1" ]]; then
+            echo "Not enough conversation context to compact."
+        fi
+        return 0
+    fi
+
+    local old_messages
+    old_messages="$(jq -c --argjson keep "$compact_keep" '
+        .[1:(length-$keep)]
+    ' <<<"$MESSAGES")"
+    local old_count
+    old_count="$(jq 'length' <<<"$old_messages")"
+    if [[ "$old_count" -lt 2 ]]; then
+        if [[ "$force" == "1" ]]; then
+            echo "Not enough conversation context to compact."
+        else
+            fallback_trim_context
+        fi
+        return 0
+    fi
+
+    local compact_payload
+    compact_payload="$(jq -nc \
+        --argjson msgs "$old_messages" \
+        '{
+            messages:[
+                {role:"system",content:"Compact this conversation into a concise technical state summary. Preserve: current goal, constraints, decisions, file paths, commands, verification results, unresolved blockers, and the next action. Omit repetition and tool verbosity."},
+                {role:"user",content:"Summarise this prior conversation state."},
+                {role:"assistant",content:"Prior conversation follows:"},
+                {role:"user",content:($msgs | tostring)}
+            ],
+            temperature:0.1,
+            max_tokens:1024,
+            stream:false
+        }')"
+    if [[ -n "$MODEL_NAME" ]]; then
+        compact_payload="$(jq -c --arg model "$MODEL_NAME" '.model=$model' <<<"$compact_payload")"
+    fi
+
+    local compact_response=""
+    if compact_response="$(curl --fail-with-body --silent --show-error \
+        --max-time "$API_TIMEOUT" \
+        --header "Content-Type: application/json" \
+        --data-binary "$compact_payload" \
+        "$LOCAL_LLM_API")"; then
+        local summary
+        summary="$(jq -r '.choices[0].message.content // .choices[0].text // empty' <<<"$compact_response")"
+        if [[ -n "$summary" ]]; then
+            local recent
+            recent="$(jq -c --argjson keep "$compact_keep" '
+                .[(length-$keep):]
+            ' <<<"$MESSAGES")"
+            MESSAGES="$(jq -nc \
+                --arg system "$SYSTEM_PROMPT" \
+                --arg summary "$summary" \
+                --argjson recent "$recent" \
+                '[{"role":"system","content":$system},{"role":"user","content":"Compacted prior context:"},{"role":"assistant","content":$summary}] + $recent')"
+            append_transcript "context_compaction" "Compacted $message_count messages to system summary plus $compact_keep recent messages"
+            if [[ "$RESULT_ONLY" == "0" ]]; then
+                echo -e "\033[1;35m[Context]\033[0m Compacted prior conversation; $compact_keep recent messages retained."
+            fi
+            save_state
+            return 0
+        fi
+    fi
+
+    fallback_trim_context
+}
+
+trim_context() {
+    compact_context 0
 }
 
 save_state
@@ -677,7 +821,7 @@ else
     if [[ "$RESULT_ONLY" == "0" ]]; then
         echo -e "\033[1;34mInteractive AGNT session:\033[0m $SESSION_ID"
         echo "Workspace: $WORKSPACE"
-        echo "Commands: exit, quit, /clear, /session"
+        echo "Commands: exit, quit, /clear, /compact, /session"
     fi
 
     while true; do
@@ -699,6 +843,10 @@ else
                 echo "Session: $SESSION_ID"
                 echo "State: $STATE_FILE"
                 echo "Transcript: $TRANSCRIPT_FILE"
+                continue
+                ;;
+            /compact)
+                compact_context 1
                 continue
                 ;;
         esac
