@@ -25,6 +25,7 @@ Options:
   --remove-ollama-state
   --remove-model-files
   --remove-session-files
+  --prune-stale
   --remove-host-listener PID
   --dry-run
   -h, --help
@@ -53,6 +54,7 @@ REMOVE_HOST_OLLAMA=0
 REMOVE_OLLAMA_STATE=0
 REMOVE_MODEL_FILES=0
 REMOVE_SESSION_FILES=0
+PRUNE_STALE=0
 HOST_LISTENER_PID=""
 REMOVE_ALL=0
 PURGE_ALL=0
@@ -116,6 +118,10 @@ while [[ $# -gt 0 ]]; do
             REMOVE_SESSION_FILES=1
             shift
             ;;
+        --prune-stale)
+            PRUNE_STALE=1
+            shift
+            ;;
         --remove-host-listener)
             [[ $# -ge 2 ]] || {
                 echo "cleanup.sh: --remove-host-listener requires an exact PID" >&2
@@ -154,6 +160,7 @@ if [[ "$PURGE_ALL" == "1" ]]; then
     REMOVE_OLLAMA_STATE=1
     REMOVE_MODEL_FILES=1
     REMOVE_SESSION_FILES=1
+    PRUNE_STALE=1
 fi
 
 if [[ "$REMOVE_AGENT_CONTAINER" == "0"
@@ -166,6 +173,7 @@ if [[ "$REMOVE_AGENT_CONTAINER" == "0"
     && "$REMOVE_OLLAMA_STATE" == "0"
     && "$REMOVE_MODEL_FILES" == "0"
     && "$REMOVE_SESSION_FILES" == "0"
+    && "$PRUNE_STALE" == "0"
     && -z "$HOST_LISTENER_PID" ]]; then
     REMOVE_AGENT_CONTAINER=1
     REMOVE_INFERENCE_CONTAINERS=1
@@ -430,11 +438,11 @@ remove_ollama_state() {
     local ollama_state="${HOME}/.ollama"
     local agnt_ollama_models="${AGNT_DIR}/models/ollama"
     local agnt_ollama_cache="${AGNT_DIR}/cache/ollama"
-    local agnt_ollama_runtime="${AGNT_DIR}/runtime/ollama"
     local agnt_ollama_downloads="${AGNT_DIR}/cache/downloads/ollama"
     local agnt_apt_cache="${AGNT_DIR}/cache/apt"
+    local agnt_stale_runtime="${AGNT_DIR}/runtime/ollama"
 
-    for path in "$ollama_state" "$agnt_ollama_models" "$agnt_ollama_cache" "$agnt_ollama_runtime" "$agnt_ollama_downloads" "$agnt_apt_cache"; do
+    for path in "$ollama_state" "$agnt_ollama_models" "$agnt_ollama_cache" "$agnt_ollama_downloads" "$agnt_apt_cache" "$agnt_stale_runtime"; do
         if [[ "$DRY_RUN" == "1" ]]; then
             if [[ -e "$path" ]]; then
                 echo "+ rm -rf -- $path"
@@ -482,6 +490,57 @@ remove_session_files() {
     fi
 }
 
+prune_stale_runner_storage() {
+    if [[ -z "$CONTAINER_RUNTIME" ]]; then
+        echo "No container runtime was detected." >&2
+        return 1
+    fi
+
+    echo "[cleanup] pruning stale AGNT containers"
+    local stale
+    if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
+        mapfile -t stale < <(
+            podman ps -a --format '{{.Names}}' 2>/dev/null |
+                grep -E '^agnt-(dev-tools|llama|ollama|host)(-|$)' |
+                sort -u
+        )
+        for stale in "${stale[@]}"; do
+            if [[ "$DRY_RUN" == "1" ]]; then
+                echo "+ podman rm -f $stale"
+            else
+                podman rm -f "$stale" >/dev/null 2>&1 || true
+                echo "Removed stale AGNT container: $stale"
+            fi
+        done
+        if [[ "$DRY_RUN" == "1" ]]; then
+            echo "+ podman image prune --force"
+        else
+            podman image prune --force >/dev/null 2>&1 || true
+            echo "[cleanup] unused Podman images pruned"
+        fi
+    else
+        mapfile -t stale < <(
+            docker ps -a --format '{{.Names}}' 2>/dev/null |
+                grep -E '^agnt-(dev-tools|llama|ollama|host)(-|$)' |
+                sort -u
+        )
+        for stale in "${stale[@]}"; do
+            if [[ "$DRY_RUN" == "1" ]]; then
+                echo "+ docker rm -f $stale"
+            else
+                docker rm -f "$stale" >/dev/null 2>&1 || true
+                echo "Removed stale AGNT container: $stale"
+            fi
+        done
+        if [[ "$DRY_RUN" == "1" ]]; then
+            echo "+ docker image prune --force"
+        else
+            docker image prune --force >/dev/null 2>&1 || true
+            echo "[cleanup] unused Docker images pruned"
+        fi
+    fi
+}
+
 if [[ "$REMOVE_AGENT_CONTAINER" == "1" && -n "$CONTAINER_RUNTIME" ]]; then
     echo "[cleanup] containers"
     remove_container "agnt-dev-tools"
@@ -526,6 +585,10 @@ fi
 if [[ "$REMOVE_SESSION_FILES" == "1" ]]; then
     echo "[cleanup] session files"
     remove_session_files
+fi
+
+if [[ "$PRUNE_STALE" == "1" ]]; then
+    prune_stale_runner_storage
 fi
 
 if [[ -n "$HOST_LISTENER_PID" ]]; then
