@@ -8,7 +8,7 @@ It does not use BYOK, cloud API keys or model-provider credentials. A Hugging Fa
 
 ```text
 Host
-├── llama.cpp or Ollama companion container
+├── devcontrol/dev-tools:latest host runner container
 ├── manually downloaded llama.cpp GGUF files
 ├── Ollama model store
 ├── cache/runtime
@@ -28,14 +28,14 @@ Container Ollama endpoint: http://host.containers.internal:11434
 
 llama.cpp and Ollama both serve OpenAI-compatible chat-completions endpoints. Agent iteration happens in `agent.sh`; an inference endpoint has no agent loop of its own. MCP tools and file operations are handled by `mcp_server.sh`.
 
-## Containerised inference runner
+## Dev-tools host runner
 
-AGNT treats the inference server as the service container. The workspace/dev-tools container is separate:
+AGNT reuses `devcontrol/dev-tools:latest` as the host runner container. The existing image supplies the shell, build tools and host resource access already present on the machine:
 
 ```text
 Host
 ├── Podman or Docker
-├── agnt-llama or agnt-ollama
+├── agnt-host
 ├── AGNT/models mounted read-only
 ├── AGNT/cache mounted for persistent inference cache
 └── host port 9931 or 11434
@@ -46,10 +46,6 @@ Workspace container
 └── host inference endpoint
 ```
 
-The old `agnt-dev-tools` container is not the inference runner. Remove it with the cleanup script if it was created by an earlier container smoke test.
-
-Containerising inference does not require rebuilding or modifying `devcontrol/dev-tools:latest`. The existing dev-tools image remains the VS Code workspace image.
-
 ## Easy setup
 
 Run the installer without model downloads or forced container pulls:
@@ -58,13 +54,20 @@ Run the installer without model downloads or forced container pulls:
 ./install.sh --interactive
 ```
 
-It offers host, container and combined setup. Container setup creates a workspace container from `devcontrol/dev-tools:latest`. Add `--start-inference` explicitly when the llama.cpp or Ollama companion service should also be started.
+It offers host, container and combined setup. Container setup creates a host runner or workspace container from `devcontrol/dev-tools:latest`. Add `--start-inference` when llama.cpp or Ollama should run inside that reused image.
+
+If `devcontrol/dev-tools:latest` is missing, interactive setup offers to:
+
+- create or reuse the dev-tools image through dev-control;
+- fall back to installing dependencies and running the host agent runner directly.
+
+The host fallback changes host packages or services. Undo host build cleanup with `./cleanup.sh --remove-host-deps --remove-mcp-config`, remove optional llama.cpp source/build separately, and remove host Ollama only if no longer wanted.
 
 Prepare llama.cpp on the host and repair missing build tools:
 
 ```bash
 ./install.sh --runtime llama --mode host \
-    --install-build-deps --clone-llama --build-llama --cuda
+    --install-build-deps --clone-llama --build-llama
 ```
 
 The build-dependency step installs the C/C++ compiler, CMake, Ninja and common build tools with apt, DNF, Pacman or Zypper. On Ubuntu or Debian, it fixes the reported `CMAKE_C_COMPILER` failure by installing `build-essential`.
@@ -90,7 +93,7 @@ Create the dev-tools workspace container without starting inference:
     --pull-image --recreate-container
 ```
 
-Add `--start-inference` only when the dedicated llama.cpp service is wanted:
+Add `--start-inference` to run llama.cpp inside the reused dev-tools image:
 
 ```bash
 ./install.sh --runtime llama --mode container \
@@ -125,7 +128,7 @@ Omit `--pull-image` if the image is already available locally. The command creat
 
 In VS Code, use `Dev Containers: Attach to Running Container` and select `agnt-dev-tools`. No AGNT model, llama.cpp source or Ollama model storage is copied into the workspace container.
 
-Start the separate inference companion only after the workspace container exists:
+Start the dev-tools host runner after the workspace container exists:
 
 ```bash
 ./run_inference_container.sh llama --pull-image --recreate
@@ -154,53 +157,18 @@ Pulling a container image is explicit:
 ./run_inference_container.sh llama --pull-image --recreate
 ```
 
-## NVIDIA container preparation
+## Container resource passthrough
 
-The host NVIDIA driver is already enough for `nvidia-smi`. Container GPU access also needs NVIDIA Container Toolkit and, for Podman, a CDI specification.
-
-On Ubuntu or Debian:
-
-```bash
-sudo apt-get update
-sudo apt-get install -y nvidia-container-toolkit
-
-sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml
-nvidia-ctk cdi list
-```
-
-For Docker, configure Docker's NVIDIA runtime and restart Docker:
-
-```bash
-sudo nvidia-ctk runtime configure --runtime=docker
-sudo systemctl restart docker
-docker info --format '{{json .Runtimes}}'
-```
-
-For Podman, verify that rootless CDI GPU access works:
-
-```bash
-podman run --rm --device=nvidia.com/gpu=all \
-    docker.io/nvidia/cuda:12.8.1-base-ubuntu24.04 \
-    nvidia-smi
-```
-
-The CUDA test container is optional and may download an image. The AGNT runner script refuses GPU container startup when `nvidia-smi`, the NVIDIA runtime or the CDI entry is unavailable.
+The dev-tools category image is used as-is. AGNT does not add GPU flags or install host resource packages. Podman and Docker containers created from the existing dev-tools image keep the resource passthrough already configured on this host.
 
 ## Clean up the earlier runner
 
-The earlier `agnt-dev-tools` container was a workspace smoke container and did not run llama.cpp. Inspect it before removal:
+Inspect the known AGNT containers before removal:
 
 ```bash
 podman ps -a --filter name=agnt
 ./cleanup.sh --dry-run
 ./cleanup.sh --remove-agent-container --remove-inference-containers
-```
-
-Docker users can select Docker explicitly:
-
-```bash
-./cleanup.sh --container-runtime docker \
-    --remove-agent-container --remove-inference-containers
 ```
 
 If a host llama.cpp process was started manually, find the listener instead of killing a process name:
@@ -276,18 +244,18 @@ AGNT_MODEL=Ministral-8B-Instruct-2410-Q5_K_M.gguf \
 Useful environment overrides:
 
 - `AGNT_MODEL=Ministral-8B-Instruct-2410-Q5_K_M.gguf`
-- `AGNT_LLAMA_IMAGE=ghcr.io/ggml-org/llama.cpp:server-cuda`
+- `AGNT_CONTAINER_IMAGE=devcontrol/dev-tools:latest`
 - `AGNT_CONTAINER_RUNTIME=podman`
 - `AGNT_PORT=9931`
 - `AGNT_CTX_SIZE=32768`
 - `AGNT_PARALLEL=1`
 - `AGNT_N_GPU_LAYERS=99`
 
-The compatibility wrappers `run.sh` and `run_cuda.sh` now start the container runner rather than executing a host llama.cpp binary.
+The compatibility wrappers reuse the dev-tools host runner rather than starting a separate inference image.
 
 ## Ollama alternative
 
-Ollama is a redundant inference runtime and does not depend on a llama.cpp checkout. It runs in `agnt-ollama` and provides an OpenAI-compatible endpoint on host port `11434`.
+Ollama is a redundant inference runtime and does not depend on a llama.cpp checkout. It runs in the same dev-tools category image when the Ollama binary is already present in that image or mounted into it.
 
 ```bash
 ./run_inference_container.sh ollama --pull-image --recreate
@@ -299,16 +267,7 @@ The compatibility wrapper `run_ollama.sh` also starts the container runner:
 ./run_ollama.sh --recreate
 ```
 
-The Ollama runner:
-
-- defaults to `0.0.0.0:11434`;
-- disables Ollama cloud features;
-- sets a 32K context by default;
-- keeps a model resident with `OLLAMA_KEEP_ALIVE=-1`;
-- enables a local warm conversation-cache policy;
-- places persistent KV cache state under `cache/ollama`.
-
-It does not install Ollama, pull models or add credentials. Ollama model management remains an operator-controlled host task.
+It does not install Ollama, pull models or add credentials. Ollama model management remains an operator-controlled task.
 
 Select Ollama from the agent with:
 
@@ -404,13 +363,13 @@ Devcontainer configurations should mount only these host files:
 - `AGNT/agent.sh`
 - `AGNT/mcp_server.sh`
 
-They should mount the workspace and named VS Code state separately. They should not mount llama.cpp source, GGUF files, Ollama model storage or runtime caches into the dev-tools workspace container. The dev-tools container calls the selected inference companion through `host.containers.internal:9931` or `host.containers.internal:11434`.
+They should mount the workspace and named VS Code state separately. The host-runner container reuses `devcontrol/dev-tools:latest`; the VS Code workspace container can use the same image without copying it or creating a separate large base layer.
 
 VS Code integration is optional. The same reusable runner can operate outside VS Code, so Copilot BYOK or provider configuration is not part of AGNT.
 
 ## Testing
 
-Runtime model, CUDA, container reachability and benchmark tests belong to the operator environment. Static shell and JSON checks are kept small.
+Runtime model loading, container reachability and benchmark tests belong to the operator environment.
 
 Check the host runtime:
 
@@ -420,12 +379,12 @@ curl -fsS http://127.0.0.1:9931/health
 curl -fsS http://127.0.0.1:11434/api/tags
 ```
 
-Check the dedicated inference containers:
+Check the dev-tools host runner:
 
 ```bash
 ./run_inference_container.sh llama --check
 ./run_inference_container.sh ollama --check
-podman ps --filter name=agnt-
+podman ps --filter name=agnt-host
 ```
 
 Check the dev-tools workspace container:
