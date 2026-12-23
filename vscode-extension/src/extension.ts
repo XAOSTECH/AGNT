@@ -1,0 +1,191 @@
+import * as vscode from 'vscode';
+
+const VENDOR = 'agnt-ollama';
+const DEFAULT_ENDPOINT = 'http://host.containers.internal:11434';
+
+// Extended model info carried through the provider calls.
+interface AgntModel extends vscode.LanguageModelChatInformation {
+    ollamaName: string;
+    endpoint: string;
+}
+
+// Minimal Ollama API shapes.
+interface OllamaTagsModel {
+    name: string;
+    details?: { parameter_size?: string };
+    context_length?: number;
+    max_input_tokens?: number;
+}
+interface OllamaTagsResponse { models: OllamaTagsModel[] }
+interface OllamaChunk {
+    message?: {
+        content?: string;
+        tool_calls?: Array<{
+            id?: string;
+            function: { name: string; arguments: Record<string, unknown> };
+        }>;
+    };
+    done?: boolean;
+}
+
+function resolveEndpoint(cfg?: Record<string, unknown>): string {
+    const cfgUrl = cfg?.url;
+    if (typeof cfgUrl === 'string' && cfgUrl) return cfgUrl;
+    return vscode.workspace.getConfiguration('agnt.ollama').get<string>('endpoint', DEFAULT_ENDPOINT);
+}
+
+function extractText(parts: unknown[]): string {
+    return parts
+        .filter((p): p is vscode.LanguageModelTextPart => p instanceof vscode.LanguageModelTextPart)
+        .map(p => p.value)
+        .join('');
+}
+
+// Convert VS Code chat messages to the Ollama /api/chat format.
+function toOllamaMessages(messages: readonly vscode.LanguageModelChatRequestMessage[]): object[] {
+    const result: object[] = [];
+    for (const msg of messages) {
+        const parts = Array.isArray(msg.content) ? msg.content : [msg.content as unknown];
+
+        const toolCallParts = parts.filter(
+            (p): p is vscode.LanguageModelToolCallPart => p instanceof vscode.LanguageModelToolCallPart
+        );
+        const toolResultParts = parts.filter(
+            (p): p is vscode.LanguageModelToolResultPart => p instanceof vscode.LanguageModelToolResultPart
+        );
+        const text = extractText(parts);
+
+        if (toolResultParts.length > 0) {
+            for (const tr of toolResultParts) {
+                const content = Array.isArray(tr.content)
+                    ? extractText(tr.content as unknown[])
+                    : String(tr.content);
+                result.push({ role: 'tool', content, tool_call_id: tr.callId });
+            }
+        } else if (toolCallParts.length > 0) {
+            result.push({
+                role: 'assistant',
+                content: text,
+                tool_calls: toolCallParts.map(tc => ({
+                    id: tc.callId,
+                    function: { name: tc.name, arguments: tc.input }
+                }))
+            });
+        } else {
+            const role =
+                msg.role === vscode.LanguageModelChatMessageRole.User ? 'user'
+                : msg.role === vscode.LanguageModelChatMessageRole.Assistant ? 'assistant'
+                : 'system';
+            result.push({ role, content: text });
+        }
+    }
+    return result;
+}
+
+export function activate(context: vscode.ExtensionContext): void {
+    const changeEmitter = new vscode.EventEmitter<void>();
+
+    const provider: vscode.LanguageModelChatProvider<AgntModel> = {
+        onDidChangeLanguageModelChatInformation: changeEmitter.event,
+
+        async provideLanguageModelChatInformation(
+            options: vscode.PrepareLanguageModelChatModelOptions,
+            _token: vscode.CancellationToken
+        ): Promise<AgntModel[]> {
+            const endpoint = resolveEndpoint(options.configuration as Record<string, unknown> | undefined);
+            const resp = await fetch(`${endpoint}/api/tags`);
+            if (!resp.ok) throw new Error(`AGNT Ollama: tags request failed with ${resp.status}`);
+            const data = await resp.json() as OllamaTagsResponse;
+
+            const configured = ((options.configuration as Record<string, unknown> | undefined)?.models as string[] | undefined) ?? [];
+            const models = data.models ?? [];
+            const filtered = configured.length > 0
+                ? models.filter(m => configured.some(c => m.name === c || m.name.startsWith(`${c}:`)))
+                : models;
+
+            return filtered.map(m => ({
+                id: m.name,
+                name: m.name,
+                vendor: VENDOR,
+                family: m.name.split(':')[0],
+                version: m.name,
+                maxInputTokens: m.max_input_tokens ?? m.context_length ?? 32768,
+                maxOutputTokens: 4096,
+                ollamaName: m.name,
+                endpoint
+            }));
+        },
+
+        async provideLanguageModelChatResponse(
+            model: AgntModel,
+            messages: readonly vscode.LanguageModelChatRequestMessage[],
+            options: vscode.ProvideLanguageModelChatResponseOptions,
+            progress: vscode.Progress<vscode.LanguageModelResponsePart>,
+            token: vscode.CancellationToken
+        ): Promise<void> {
+            const abort = new AbortController();
+            token.onCancellationRequested(() => abort.abort());
+
+            const tools = (options.tools ?? []).map(t => ({
+                type: 'function',
+                function: { name: t.name, description: t.description, parameters: t.inputSchema }
+            }));
+
+            const resp = await fetch(`${model.endpoint}/api/chat`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    model: model.ollamaName,
+                    messages: toOllamaMessages(messages),
+                    stream: true,
+                    tools: tools.length > 0 ? tools : undefined
+                }),
+                signal: abort.signal
+            });
+            if (!resp.ok || !resp.body) {
+                throw new Error(`AGNT Ollama: chat request failed with ${resp.status}`);
+            }
+
+            const reader = resp.body.getReader();
+            const decoder = new TextDecoder();
+            let buf = '';
+
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                buf += decoder.decode(value, { stream: true });
+
+                const lines = buf.split('\n');
+                buf = lines.pop() ?? '';
+
+                for (const line of lines) {
+                    if (!line.trim()) continue;
+                    try {
+                        const chunk = JSON.parse(line) as OllamaChunk;
+                        for (const tc of chunk.message?.tool_calls ?? []) {
+                            progress.report(new vscode.LanguageModelToolCallPart(
+                                tc.id ?? `tc-${Math.random().toString(36).slice(2)}`,
+                                tc.function.name,
+                                tc.function.arguments
+                            ));
+                        }
+                        if (chunk.message?.content) {
+                            progress.report(new vscode.LanguageModelTextPart(chunk.message.content));
+                        }
+                        if (chunk.done) return;
+                    } catch {
+                        // skip malformed NDJSON lines
+                    }
+                }
+            }
+        }
+    };
+
+    context.subscriptions.push(
+        changeEmitter,
+        vscode.lm.registerLanguageModelChatProvider(VENDOR, provider),
+        vscode.commands.registerCommand('agnt.ollama.refresh', () => changeEmitter.fire())
+    );
+}
+
+export function deactivate(): void {}

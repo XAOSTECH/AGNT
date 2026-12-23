@@ -7,3 +7,6 @@
 /.env
 /config.env
 **/build/
+/vscode-extension/node_modules/
+/vscode-extension/out/
+/vscode-extension/*.vsix
