@@ -10,6 +10,8 @@ SESSIONS_DIR="${AGNT_SESSIONS_DIR:-$AGNT_DIR/sessions}"
 OLLAMA_MODELS_DIR="${AGNT_OLLAMA_MODELS_DIR:-$AGNT_DIR/models/ollama}"
 OLLAMA_CACHE_DIR="${AGNT_OLLAMA_CACHE_DIR:-$CACHE_DIR/ollama}"
 OLLAMA_ROOT_DIR="${AGNT_OLLAMA_ROOT_DIR:-$AGNT_DIR/runtime/ollama}"
+OLLAMA_DOWNLOAD_DIR="${AGNT_OLLAMA_DOWNLOAD_DIR:-$CACHE_DIR/downloads/ollama}"
+OLLAMA_DOWNLOAD_DIR="${AGNT_OLLAMA_DOWNLOAD_DIR:-$CACHE_DIR/downloads/ollama}"
 APT_CACHE_DIR="${AGNT_APT_CACHE_DIR:-$CACHE_DIR/apt}"
 APT_ARCHIVES_DIR="${AGNT_APT_ARCHIVES_DIR:-$APT_CACHE_DIR/archives}"
 APT_LISTS_DIR="${AGNT_APT_LISTS_DIR:-$APT_CACHE_DIR/lists}"
@@ -46,6 +48,8 @@ Environment:
   AGNT_MODELS_DIR          Host GGUF directory
   AGNT_OLLAMA_MODELS_DIR   Host Ollama model directory
   AGNT_OLLAMA_ROOT_DIR     Host Ollama runtime state directory
+  AGNT_OLLAMA_DOWNLOAD_DIR Host Ollama runtime archive cache
+  AGNT_OLLAMA_DOWNLOAD_DIR Host Ollama archive cache directory
   AGNT_CACHE_DIR           Host persistent cache directory
   AGNT_CONTAINER_RUNTIME   podman or docker
   AGNT_MODEL               GGUF filename or Ollama model name
@@ -288,14 +292,55 @@ wait_for_health() {
     return 1
 }
 
+ollama_arch() {
+    case "$(uname -m)" in
+        x86_64 | amd64)
+            printf 'amd64\n'
+            ;;
+        aarch64 | arm64)
+            printf 'arm64\n'
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+restore_ollama_runtime() {
+    local runtime_root="/opt/agnt/runtime/ollama"
+    local restored=0
+
+    if "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" test -x "$runtime_root/bin/ollama" >/dev/null 2>&1; then
+        "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" \
+            bash --noprofile --norc -c \
+            'mkdir -p /usr/local/bin /usr/local/lib/ollama &&
+             install -m755 /opt/agnt/runtime/ollama/bin/ollama /usr/local/bin/ollama &&
+             if [ -d /opt/agnt/runtime/ollama/lib/ollama ]; then
+                 cp -a /opt/agnt/runtime/ollama/lib/ollama/. /usr/local/lib/ollama/
+             fi'
+        restored=1
+    elif "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" test -x "$runtime_root/ollama" >/dev/null 2>&1; then
+        "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" \
+            bash --noprofile --norc -c \
+            'mkdir -p /usr/local/bin &&
+             install -m755 /opt/agnt/runtime/ollama/ollama /usr/local/bin/ollama &&
+             if [ -d /opt/agnt/runtime/ollama/lib/ollama ]; then
+                 mkdir -p /usr/local/lib/ollama &&
+                 cp -a /opt/agnt/runtime/ollama/lib/ollama/. /usr/local/lib/ollama/
+             fi'
+        restored=1
+    fi
+
+    if [[ "$restored" == "1" ]]; then
+        echo "[agnt-host] restored Ollama runtime from persistent cache"
+    fi
+}
+
 ollama_container_binary() {
+    restore_ollama_runtime
+
     local candidate
-    for candidate in \
-        /usr/local/lib/ollama/bin/ollama \
-        /usr/local/lib/ollama/ollama \
-        /usr/local/bin/ollama \
-        /usr/bin/ollama \
-        /opt/ollama/bin/ollama; do
+    for candidate in /usr/local/bin/ollama /usr/local/lib/ollama/bin/ollama /usr/bin/ollama /opt/ollama/bin/ollama; do
         if "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" test -x "$candidate" >/dev/null 2>&1; then
             printf '%s\n' "$candidate"
             return 0
@@ -308,7 +353,100 @@ ollama_container_binary() {
 ollama_model_present() {
     local model="$1"
     "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" \
-        ollama show "$model" >/dev/null 2>&1
+        "$OLLAMA_CONTAINER_BIN" show "$model" >/dev/null 2>&1
+}
+
+install_cached_ollama_runtime() {
+    local arch
+    arch="$(ollama_arch)" || {
+        echo "[agnt-host] unsupported architecture: $(uname -m)" >&2
+        return 1
+    }
+
+    local base_url="https://ollama.com/download"
+    local download_url="$base_url/ollama-linux-$arch.tar.zst"
+    local version="${AGNT_OLLAMA_VERSION:-}"
+    local channel="${AGNT_OLLAMA_CHANNEL:-stable}"
+    local archive_name="ollama-linux-$arch"
+    if [[ -n "$version" ]]; then
+        download_url="${download_url}?version=$version"
+        archive_name="${archive_name}-${version}"
+    elif [[ "$channel" != "stable" ]]; then
+        download_url="${download_url}?channel=$channel"
+        archive_name="${archive_name}-${channel}"
+    fi
+
+    local archive="/opt/agnt/cache/downloads/ollama/$archive_name.tar.zst"
+    local archive_part="${archive}.part"
+    local archive_sha="${archive}.sha256"
+    local archive_url_file="${archive}.url"
+
+    prepare_container_ollama_dependencies
+
+    "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" \
+        bash --noprofile --norc -c 'mkdir -p /opt/agnt/cache/downloads/ollama /opt/agnt/runtime/ollama'
+
+    local archive_ready=0
+    if "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" test -s "$archive" >/dev/null 2>&1 &&
+        "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" zstd -t -q "$archive" >/dev/null 2>&1; then
+        archive_ready=1
+        echo "[agnt-host] cached Ollama archive ready: $archive"
+    elif "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" test -s "$archive_part" >/dev/null 2>&1 &&
+        "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" zstd -t -q "$archive_part" >/dev/null 2>&1; then
+        "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" mv "$archive_part" "$archive"
+        archive_ready=1
+        echo "[agnt-host] recovered complete Ollama archive: $archive"
+    fi
+
+    if [[ "$archive_ready" == "0" ]]; then
+        echo "[agnt-host] downloading Ollama runtime archive"
+        echo "[agnt-host] URL: $download_url"
+        if ! "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" \
+            bash --noprofile --norc -c \
+            "curl --fail --location --retry 3 --continue-at - --progress-bar --output '$archive_part' '$download_url' &&
+             zstd -t -q '$archive_part' &&
+             mv '$archive_part' '$archive'"; then
+            echo "[agnt-host] Ollama runtime archive download or verification failed" >&2
+            return 1
+        fi
+        echo "[agnt-host] Ollama runtime archive cached: $archive"
+    fi
+
+    if ! "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" test -s "$archive_sha" >/dev/null 2>&1; then
+        "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" \
+            bash --noprofile --norc -c \
+            "cd / && sha256sum '$archive' > '$archive_sha'"
+    fi
+    printf '%s\n' "$download_url" | "$CONTAINER_RUNTIME" exec -i -u root "$CONTAINER_NAME" \
+        tee "$archive_url_file" >/dev/null
+
+    "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" \
+        bash --noprofile --norc -c \
+        "sha256sum -c '$archive_sha' >/dev/null"
+
+    echo "[agnt-host] extracting cached Ollama runtime"
+    "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" \
+        bash --noprofile --norc -c \
+        "set -e
+         stage=\$(mktemp -d)
+         trap 'rm -rf \"\$stage\"' EXIT
+         zstd -d -c '$archive' | tar -xf - -C \"\$stage\"
+         rm -rf /opt/agnt/runtime/ollama/*
+         cp -a \"\$stage\"/. /opt/agnt/runtime/ollama/
+         mkdir -p /usr/local/bin /usr/local/lib/ollama
+         if [ -x /opt/agnt/runtime/ollama/bin/ollama ]; then
+             install -m755 /opt/agnt/runtime/ollama/bin/ollama /usr/local/bin/ollama
+         elif [ -x /opt/agnt/runtime/ollama/ollama ]; then
+             install -m755 /opt/agnt/runtime/ollama/ollama /usr/local/bin/ollama
+         else
+             echo 'Ollama binary missing after archive extraction' >&2
+             exit 1
+         fi
+         if [ -d /opt/agnt/runtime/ollama/lib/ollama ]; then
+             cp -a /opt/agnt/runtime/ollama/lib/ollama/. /usr/local/lib/ollama/
+         fi"
+
+    echo "[agnt-host] Ollama runtime extracted and verified"
 }
 
 prepare_container_ollama_dependencies() {
@@ -488,7 +626,8 @@ if [[ "$DRY_RUN" == "1" ]]; then
     elif [[ "$RUNTIME" == "ollama" ]]; then
         echo "+ bind: $OLLAMA_MODELS_DIR:/root/.ollama:rw"
         echo "+ bind: $OLLAMA_CACHE_DIR:/var/cache/ollama:rw"
-        echo "+ bind: $OLLAMA_ROOT_DIR:/usr/local/lib/ollama:rw"
+        echo "+ bind: $OLLAMA_ROOT_DIR:/opt/agnt/runtime/ollama:rw"
+        echo "+ bind: $OLLAMA_DOWNLOAD_DIR:/opt/agnt/cache/downloads/ollama:rw"
         echo "+ bind: $APT_ARCHIVES_DIR:/var/cache/apt/archives:rw"
         echo "+ bind: $APT_LISTS_DIR:/var/lib/apt/lists:rw"
         echo "+ publish: 127.0.0.1:$HOST_PORT:$CONTAINER_PORT"
@@ -548,6 +687,7 @@ mkdir -p -- \
     "$OLLAMA_MODELS_DIR" \
     "$OLLAMA_CACHE_DIR" \
     "$OLLAMA_ROOT_DIR" \
+    "$OLLAMA_DOWNLOAD_DIR" \
     "$APT_ARCHIVES_DIR" \
     "$APT_LISTS_DIR" \
     "$CACHE_DIR" \
@@ -623,13 +763,15 @@ else
         if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
             bind_args+=(-v "$OLLAMA_MODELS_DIR:/root/.ollama:rw,Z")
             bind_args+=(-v "$OLLAMA_CACHE_DIR:/var/cache/ollama:rw,Z")
-            bind_args+=(-v "$OLLAMA_ROOT_DIR:/usr/local/lib/ollama:rw,Z")
+            bind_args+=(-v "$OLLAMA_ROOT_DIR:/opt/agnt/runtime/ollama:rw,Z")
+            bind_args+=(-v "$OLLAMA_DOWNLOAD_DIR:/opt/agnt/cache/downloads/ollama:rw,Z")
             bind_args+=(-v "$APT_ARCHIVES_DIR:/var/cache/apt/archives:rw,Z")
             bind_args+=(-v "$APT_LISTS_DIR:/var/lib/apt/lists:rw,Z")
         else
             bind_args+=(-v "$OLLAMA_MODELS_DIR:/root/.ollama:rw")
             bind_args+=(-v "$OLLAMA_CACHE_DIR:/var/cache/ollama:rw")
-            bind_args+=(-v "$OLLAMA_ROOT_DIR:/usr/local/lib/ollama:rw")
+            bind_args+=(-v "$OLLAMA_ROOT_DIR:/opt/agnt/runtime/ollama:rw")
+            bind_args+=(-v "$OLLAMA_DOWNLOAD_DIR:/opt/agnt/cache/downloads/ollama:rw")
             bind_args+=(-v "$APT_ARCHIVES_DIR:/var/cache/apt/archives:rw")
             bind_args+=(-v "$APT_LISTS_DIR:/var/lib/apt/lists:rw")
         fi
@@ -762,8 +904,7 @@ elif [[ "$RUNTIME" == "ollama" ]]; then
             echo "[agnt-host] Ollama binary absent"
             echo "[agnt-host] installing Ollama runtime"
             prepare_container_ollama_dependencies
-            "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" \
-                bash --noprofile --norc -c 'export BASH_ENV=/dev/null; export ENV=/dev/null; curl -fsSL https://ollama.com/install.sh | sh'
+            install_cached_ollama_runtime
             OLLAMA_CONTAINER_BIN="$(ollama_container_binary)"
         else
             echo "Ollama is not installed in agnt-host." >&2
