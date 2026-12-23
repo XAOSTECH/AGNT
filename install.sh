@@ -337,7 +337,7 @@ if [[ "$RUNTIME" == "llama" && -z "$MODEL" && "$INTERACTIVE" == "1" && -t 0 ]]; 
             printf '  %d) %s\n' "$((model_index + 1))" "$(basename -- "${llama_model_files[$model_index]}")"
         done
         read -r -p "Model [1]: " llama_model_choice
-        llama_model_index=$(( ${llama_model_choice:-1} - 1 ))
+        llama_model_index=$((${llama_model_choice:-1} - 1))
         if [[ $llama_model_index -ge 0 && $llama_model_index -lt ${#llama_model_files[@]} ]]; then
             MODEL="${llama_model_files[$llama_model_index]}"
         fi
@@ -411,18 +411,18 @@ if [[ "$MODE" == "auto" ]]; then
     fi
 fi
 
-if [[ "$MODE" == "container" || "$MODE" == "both" ]] &&
-    [[ "$RUNTIME" == "llama" || "$RUNTIME" == "ollama" || "$RUNTIME" == "openai" ]]; then
+if [[ "$MODE" == "container" || "$MODE" == "both" ]] \
+    && [[ "$RUNTIME" == "llama" || "$RUNTIME" == "ollama" || "$RUNTIME" == "openai" ]]; then
     START_INFERENCE=1
 fi
 
-if [[ "$MODE" == "container" || "$MODE" == "both" ]] &&
-    [[ "$RUNTIME" == "llama" ]]; then
+if [[ "$MODE" == "container" || "$MODE" == "both" ]] \
+    && [[ "$RUNTIME" == "llama" ]]; then
     BUILD_LLAMA=1
 fi
 
-if [[ "$MODE" == "container" || "$MODE" == "both" ]] &&
-    [[ "$RUNTIME" == "ollama" ]]; then
+if [[ "$MODE" == "container" || "$MODE" == "both" ]] \
+    && [[ "$RUNTIME" == "ollama" ]]; then
     INSTALL_OLLAMA=1
 fi
 
@@ -457,9 +457,9 @@ elif [[ "$RUNTIME" == "llama" && "$MODE" == "container" && "$INTERACTIVE" == "1"
     esac
 fi
 
-if [[ "$INTERACTIVE" == "1" && -t 0 &&
-    ( -n "$PREVIOUS_RUNTIME" || -n "$PREVIOUS_MODE" ) &&
-    ( "$PREVIOUS_RUNTIME" != "$RUNTIME" || "$PREVIOUS_MODE" != "$MODE" ) ]]; then
+if [[ "$INTERACTIVE" == "1" && -t 0
+    && (-n "$PREVIOUS_RUNTIME" || -n "$PREVIOUS_MODE")
+    && ("$PREVIOUS_RUNTIME" != "$RUNTIME" || "$PREVIOUS_MODE" != "$MODE") ]]; then
     read -r -p "Replace the previous AGNT runtime setup? [Y/n]: " replace_choice
     case "${replace_choice:-Y}" in
         [Yy]*)
@@ -468,9 +468,9 @@ if [[ "$INTERACTIVE" == "1" && -t 0 &&
     esac
 fi
 
-if [[ "$MODE" == "container" || "$MODE" == "both" ]] &&
-    [[ -n "$CONTAINER_RUNTIME" ]] &&
-    ! local_image_exists "$CONTAINER_RUNTIME" "$CONTAINER_IMAGE"; then
+if [[ "$MODE" == "container" || "$MODE" == "both" ]] \
+    && [[ -n "$CONTAINER_RUNTIME" ]] \
+    && ! local_image_exists "$CONTAINER_RUNTIME" "$CONTAINER_IMAGE"; then
     if [[ "$INTERACTIVE" == "1" && -t 0 && "$DRY_RUN" != "1" ]]; then
         echo "The dev-tools category image is not available locally:"
         echo "  $CONTAINER_IMAGE"
@@ -632,13 +632,13 @@ replace_previous_runtime() {
 
     "$SCRIPT_DIR/cleanup.sh" "${cleanup_args[@]}"
 
-    if [[ "$PREVIOUS_RUNTIME" == "llama" && "$PREVIOUS_MODE" == "host" ]] &&
-        command -v ss >/dev/null 2>&1; then
+    if [[ "$PREVIOUS_RUNTIME" == "llama" && "$PREVIOUS_MODE" == "host" ]] \
+        && command -v ss >/dev/null 2>&1; then
         local pid
         mapfile -t listener_pids < <(
-            ss -ltnp 'sport = :9931' 2>/dev/null |
-                sed -n 's/.*pid=\([0-9][0-9]*\).*/\1/p' |
-                sort -u
+            ss -ltnp 'sport = :9931' 2>/dev/null \
+                | sed -n 's/.*pid=\([0-9][0-9]*\).*/\1/p' \
+                | sort -u
         )
         for pid in "${listener_pids[@]}"; do
             if [[ "$DRY_RUN" == "1" ]]; then
@@ -852,8 +852,8 @@ else
             fi
         fi
 
-        if [[ "$START_INFERENCE" == "1" ]] &&
-            [[ "$RUNTIME" == "llama" || "$RUNTIME" == "ollama" || "$RUNTIME" == "openai" ]]; then
+        if [[ "$START_INFERENCE" == "1" ]] \
+            && [[ "$RUNTIME" == "llama" || "$RUNTIME" == "ollama" || "$RUNTIME" == "openai" ]]; then
             INFERENCE_ARGS=(
                 "$RUNTIME"
                 --container-runtime "$CONTAINER_RUNTIME"
