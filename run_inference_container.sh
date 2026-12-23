@@ -784,7 +784,7 @@ else
 
     publish_args=()
     if [[ "$RUNTIME" == "llama" || "$RUNTIME" == "ollama" ]]; then
-        publish_args=(-p "127.0.0.1:$HOST_PORT:$CONTAINER_PORT")
+        publish_args=(-p "$HOST_PORT:$CONTAINER_PORT")
     fi
 
     if [[ "$RUNTIME" == "llama" ]]; then
