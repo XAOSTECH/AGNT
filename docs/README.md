@@ -490,6 +490,8 @@ Set `AGNT_ALLOW_SUBAGENTS=0` to disable delegation completely. Set `AGNT_MAX_SUB
 
 When active context reaches `AGNT_COMPACT_CONTEXT_MESSAGES`, AGNT asks the same selected endpoint for a concise technical summary, preserves the system prompt and the newest `AGNT_COMPACT_KEEP_MESSAGES` turns, and writes the compaction event to the transcript. If summarisation fails, it falls back to retaining the system prompt and newest `AGNT_CONTEXT_MESSAGES` turns.
 
+In interactive mode, enter `/compact` to request compaction immediately. `/clear` starts a new context, and `/session` prints the active session paths.
+
 Sub-agent sessions are stored below the parent session:
 
 ```text
