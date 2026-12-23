@@ -256,6 +256,24 @@ wait_for_health() {
     return 1
 }
 
+ollama_container_binary() {
+    local candidate
+    for candidate in /usr/local/bin/ollama /usr/bin/ollama /opt/ollama/bin/ollama; do
+        if "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" test -x "$candidate" >/dev/null 2>&1; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+
+    "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" command -v ollama 2>/dev/null || true
+}
+
+ollama_model_present() {
+    local model="$1"
+    "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" \
+        ollama show "$model" >/dev/null 2>&1
+}
+
 prepare_container_ollama_dependencies() {
     echo "[agnt-host] checking Ollama prerequisites"
     if "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" bash --noprofile --norc -c \
@@ -640,13 +658,17 @@ if [[ "$RUNTIME" == "llama" ]]; then
         --jinja
 elif [[ "$RUNTIME" == "ollama" ]]; then
     echo "[agnt-host] checking Ollama runtime"
-    if ! "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" command -v ollama >/dev/null 2>&1; then
+    OLLAMA_CONTAINER_BIN="$(ollama_container_binary)"
+    if [[ -z "$OLLAMA_CONTAINER_BIN" ]]; then
         if [[ "$INSTALL_OLLAMA" == "1" ]]; then
-            echo "Installing Ollama inside agnt-host."
+            echo "[agnt-host] Ollama binary absent"
+            echo "[agnt-host] installing Ollama runtime"
             prepare_container_ollama_dependencies
             "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" \
+                --env BASH_ENV=/dev/null \
+                --env ENV=/dev/null \
                 bash --noprofile --norc -c 'curl -fsSL https://ollama.com/install.sh | sh'
-            echo "[agnt-host] Ollama installation complete"
+            OLLAMA_CONTAINER_BIN="$(ollama_container_binary)"
         else
             echo "Ollama is not installed in agnt-host." >&2
             echo "Re-run with --install-ollama, or enter the runner and install it interactively:" >&2
@@ -655,22 +677,24 @@ elif [[ "$RUNTIME" == "ollama" ]]; then
             exit 1
         fi
     fi
-    if ! "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" command -v ollama >/dev/null 2>&1; then
+    if [[ -z "$OLLAMA_CONTAINER_BIN" ]]; then
         echo "[agnt-host] Ollama binary verification failed" >&2
         exit 1
     fi
-    OLLAMA_CONTAINER_BIN="$("$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" command -v ollama)"
     echo "[agnt-host] Ollama binary: $OLLAMA_CONTAINER_BIN"
+    echo "[agnt-host] persistent model cache: $OLLAMA_MODELS_DIR -> /root/.ollama"
+
     if ! "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" curl -fsS --max-time 2 http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
         echo "[agnt-host] starting Ollama API on 127.0.0.1:11434"
         "$CONTAINER_RUNTIME" exec -d \
             --env OLLAMA_HOST=0.0.0.0:11434 \
             -u root \
             "$CONTAINER_NAME" \
-            ollama serve
+            "$OLLAMA_CONTAINER_BIN" serve
     else
         echo "[agnt-host] Ollama API already running"
     fi
+
     if [[ "$PULL_MODEL" == "1" && -n "$MODEL" ]]; then
         echo "[agnt-host] waiting for Ollama API"
         for attempt in $(seq 1 30); do
@@ -679,9 +703,27 @@ elif [[ "$RUNTIME" == "ollama" ]]; then
             fi
             sleep 1
         done
-        echo "[agnt-host] pulling Ollama model: $MODEL"
-        "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" ollama pull "$MODEL"
-        echo "[agnt-host] Ollama model ready: $MODEL"
+        if ! "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" curl -fsS --max-time 2 http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
+            echo "[agnt-host] Ollama API did not become ready in 30 seconds" >&2
+            exit 1
+        fi
+        echo "[agnt-host] Ollama API ready"
+
+        if ollama_model_present "$MODEL"; then
+            echo "[agnt-host] Ollama model already present: $MODEL"
+            echo "[agnt-host] skipping model download"
+        else
+            echo "[agnt-host] Ollama model absent: $MODEL"
+            echo "[agnt-host] pulling Ollama model: $MODEL"
+            echo "[agnt-host] partial downloads remain in /root/.ollama for resume"
+            "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" \
+                "$OLLAMA_CONTAINER_BIN" pull "$MODEL"
+            if ! ollama_model_present "$MODEL"; then
+                echo "[agnt-host] Ollama model verification failed after pull: $MODEL" >&2
+                exit 1
+            fi
+            echo "[agnt-host] Ollama model verified: $MODEL"
+        fi
     fi
 fi
 

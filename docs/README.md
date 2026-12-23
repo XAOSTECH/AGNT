@@ -340,6 +340,8 @@ Host mode:
 
 Ollama model pulls require `--pull-model`; this script does not guess or download credentials or provider keys.
 
+Model cache state is mounted at `AGNT_MODELS_DIR/ollama` and appears inside the runner at `/root/.ollama`. An existing model is detected with `ollama show`; it is not downloaded again. Interrupted pulls leave resumable Ollama blob state in that directory.
+
 Select Ollama from the agent with:
 
 ```bash
