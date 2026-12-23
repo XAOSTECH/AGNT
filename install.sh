@@ -357,11 +357,11 @@ if [[ -z "$RUNTIME" && "$INTERACTIVE" == "1" && -t 0 ]]; then
     esac
 fi
 
-if [[ "$MODE" == "container" || "$MODE" == "both" ]] &&
-    [[ "$CONTAINER_PROFILE" == "cuda" &&
-       -z "$CUDA_BASE_IMAGE" &&
-       "$INTERACTIVE" == "1" &&
-       -t 0 ]]; then
+if [[ "$MODE" == "container" || "$MODE" == "both" ]] \
+    && [[ "$CONTAINER_PROFILE" == "cuda"
+        && -z "$CUDA_BASE_IMAGE"
+        && "$INTERACTIVE" == "1"
+        && -t 0 ]]; then
     read -r -p "CUDA base image (example: nvidia/cuda:TAG-ubuntu26.04): " cuda_base_choice
     CUDA_BASE_IMAGE="${cuda_base_choice:-}"
 fi
@@ -485,8 +485,8 @@ if [[ "$MODE" == "auto" ]]; then
     fi
 fi
 
-if [[ "$MODE" == "container" || "$MODE" == "both" ]] &&
-    [[ "$INTERACTIVE" == "1" && -t 0 && "$CONTAINER_PROFILE_EXPLICIT" == "0" ]]; then
+if [[ "$MODE" == "container" || "$MODE" == "both" ]] \
+    && [[ "$INTERACTIVE" == "1" && -t 0 && "$CONTAINER_PROFILE_EXPLICIT" == "0" ]]; then
     echo "Select a container profile:"
     echo "  1) dev-tools, reuse the existing category image"
     echo "  2) Ubuntu 26.04 standalone"
