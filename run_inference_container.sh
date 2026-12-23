@@ -10,6 +10,9 @@ SESSIONS_DIR="${AGNT_SESSIONS_DIR:-$AGNT_DIR/sessions}"
 OLLAMA_MODELS_DIR="${AGNT_OLLAMA_MODELS_DIR:-$AGNT_DIR/models/ollama}"
 OLLAMA_CACHE_DIR="${AGNT_OLLAMA_CACHE_DIR:-$CACHE_DIR/ollama}"
 OLLAMA_ROOT_DIR="${AGNT_OLLAMA_ROOT_DIR:-$AGNT_DIR/runtime/ollama}"
+APT_CACHE_DIR="${AGNT_APT_CACHE_DIR:-$CACHE_DIR/apt}"
+APT_ARCHIVES_DIR="${AGNT_APT_ARCHIVES_DIR:-$APT_CACHE_DIR/archives}"
+APT_LISTS_DIR="${AGNT_APT_LISTS_DIR:-$APT_CACHE_DIR/lists}"
 WORKSPACE="${AGNT_WORKSPACE:-}"
 
 usage() {
@@ -287,14 +290,12 @@ wait_for_health() {
 
 ollama_container_binary() {
     local candidate
-    if [[ -x "$OLLAMA_ROOT_DIR/bin/ollama" ]]; then
-        candidate="$OLLAMA_ROOT_DIR/bin/ollama"
-        if "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" test -x "/usr/local/lib/ollama/bin/ollama" >/dev/null 2>&1; then
-            printf '%s\n' "/usr/local/lib/ollama/bin/ollama"
-            return 0
-        fi
-    fi
-    for candidate in /usr/local/bin/ollama /usr/bin/ollama /opt/ollama/bin/ollama; do
+    for candidate in \
+        /usr/local/lib/ollama/bin/ollama \
+        /usr/local/lib/ollama/ollama \
+        /usr/local/bin/ollama \
+        /usr/bin/ollama \
+        /opt/ollama/bin/ollama; do
         if "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" test -x "$candidate" >/dev/null 2>&1; then
             printf '%s\n' "$candidate"
             return 0
@@ -488,6 +489,8 @@ if [[ "$DRY_RUN" == "1" ]]; then
         echo "+ bind: $OLLAMA_MODELS_DIR:/root/.ollama:rw"
         echo "+ bind: $OLLAMA_CACHE_DIR:/var/cache/ollama:rw"
         echo "+ bind: $OLLAMA_ROOT_DIR:/usr/local/lib/ollama:rw"
+        echo "+ bind: $APT_ARCHIVES_DIR:/var/cache/apt/archives:rw"
+        echo "+ bind: $APT_LISTS_DIR:/var/lib/apt/lists:rw"
         echo "+ publish: 127.0.0.1:$HOST_PORT:$CONTAINER_PORT"
         if [[ "$INSTALL_OLLAMA" == "1" ]]; then
             echo "+ ensure container packages: curl zstd tar ca-certificates"
@@ -540,7 +543,15 @@ if [[ "$RUNTIME" == "llama" ]] && [[ ! -d "$AGNT_DIR/llama.cpp/.git" ]]; then
     exit 1
 fi
 
-mkdir -p -- "$MODELS_DIR" "$OLLAMA_MODELS_DIR" "$OLLAMA_CACHE_DIR" "$OLLAMA_ROOT_DIR" "$CACHE_DIR" "$SESSIONS_DIR"
+mkdir -p -- \
+    "$MODELS_DIR" \
+    "$OLLAMA_MODELS_DIR" \
+    "$OLLAMA_CACHE_DIR" \
+    "$OLLAMA_ROOT_DIR" \
+    "$APT_ARCHIVES_DIR" \
+    "$APT_LISTS_DIR" \
+    "$CACHE_DIR" \
+    "$SESSIONS_DIR"
 
 if [[ -n "$WORKSPACE" ]]; then
     if [[ ! -d "$WORKSPACE" ]]; then
@@ -613,10 +624,14 @@ else
             bind_args+=(-v "$OLLAMA_MODELS_DIR:/root/.ollama:rw,Z")
             bind_args+=(-v "$OLLAMA_CACHE_DIR:/var/cache/ollama:rw,Z")
             bind_args+=(-v "$OLLAMA_ROOT_DIR:/usr/local/lib/ollama:rw,Z")
+            bind_args+=(-v "$APT_ARCHIVES_DIR:/var/cache/apt/archives:rw,Z")
+            bind_args+=(-v "$APT_LISTS_DIR:/var/lib/apt/lists:rw,Z")
         else
             bind_args+=(-v "$OLLAMA_MODELS_DIR:/root/.ollama:rw")
             bind_args+=(-v "$OLLAMA_CACHE_DIR:/var/cache/ollama:rw")
             bind_args+=(-v "$OLLAMA_ROOT_DIR:/usr/local/lib/ollama:rw")
+            bind_args+=(-v "$APT_ARCHIVES_DIR:/var/cache/apt/archives:rw")
+            bind_args+=(-v "$APT_LISTS_DIR:/var/lib/apt/lists:rw")
         fi
     fi
 
@@ -748,9 +763,7 @@ elif [[ "$RUNTIME" == "ollama" ]]; then
             echo "[agnt-host] installing Ollama runtime"
             prepare_container_ollama_dependencies
             "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" \
-                --env BASH_ENV=/dev/null \
-                --env ENV=/dev/null \
-                bash --noprofile --norc -c 'curl -fsSL https://ollama.com/install.sh | sh'
+                bash --noprofile --norc -c 'export BASH_ENV=/dev/null; export ENV=/dev/null; curl -fsSL https://ollama.com/install.sh | sh'
             OLLAMA_CONTAINER_BIN="$(ollama_container_binary)"
         else
             echo "Ollama is not installed in agnt-host." >&2
