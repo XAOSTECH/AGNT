@@ -18,9 +18,12 @@ Run the inference host runner in the existing dev-tools category container.
 Options:
   --runtime llama|ollama|openai
   --model NAME
+  --api-url URL
   --container-runtime podman|docker
   --image IMAGE
   --pull-image
+  --install-ollama
+  --pull-model
   --build-llama
   --recreate
   --stop
@@ -51,7 +54,10 @@ CONTAINER_RUNTIME="${AGNT_CONTAINER_RUNTIME:-}"
 CONTAINER_IMAGE="${AGNT_CONTAINER_IMAGE:-devcontrol/dev-tools:latest}"
 CONTAINER_NAME="${AGNT_HOST_CONTAINER_NAME:-agnt-host}"
 MODEL="${AGNT_MODEL:-${AGNT_OLLAMA_MODEL:-}}"
+API_URL="${AGNT_API_URL:-}"
 PULL_IMAGE=0
+INSTALL_OLLAMA=0
+PULL_MODEL=0
 BUILD_LLAMA=0
 RECREATE=0
 STOP_ONLY=0
@@ -90,6 +96,14 @@ while [[ $# -gt 0 ]]; do
             MODEL="$2"
             shift 2
             ;;
+        --api-url)
+            [[ $# -ge 2 ]] || {
+                echo "run_inference_container.sh: --api-url requires a URL" >&2
+                exit 2
+            }
+            API_URL="$2"
+            shift 2
+            ;;
         --container-runtime)
             [[ $# -ge 2 ]] || {
                 echo "run_inference_container.sh: --container-runtime requires podman or docker" >&2
@@ -108,6 +122,14 @@ while [[ $# -gt 0 ]]; do
             ;;
         --pull-image)
             PULL_IMAGE=1
+            shift
+            ;;
+        --install-ollama)
+            INSTALL_OLLAMA=1
+            shift
+            ;;
+        --pull-model)
+            PULL_MODEL=1
             shift
             ;;
         --build-llama)
@@ -163,7 +185,9 @@ case "$RUNTIME" in
         HEALTH_URL="http://127.0.0.1:$HOST_PORT/api/tags"
         ;;
     openai)
-        HEALTH_URL="${AGNT_API_URL:-}"
+        HEALTH_URL="${API_URL:-${AGNT_API_URL:-}}"
+        HOST_PORT=0
+        CONTAINER_PORT=0
         ;;
     *)
         echo "Unknown runtime: $RUNTIME" >&2
@@ -177,8 +201,6 @@ if [[ "$RUNTIME" == "openai" ]]; then
         exit 2
     fi
     echo "OpenAI-compatible runtime endpoint: $HEALTH_URL"
-    echo "No host runner container is started."
-    exit 0
 fi
 
 if [[ -z "$CONTAINER_RUNTIME" ]]; then
@@ -295,12 +317,18 @@ fi
 
 if [[ "$DRY_RUN" == "1" ]]; then
     echo "+ reuse image: $CONTAINER_IMAGE"
-    echo "+ bind: $AGNT_DIR/llama.cpp:/opt/agnt/llama.cpp:rw"
-    echo "+ bind: $MODELS_DIR:/models:ro"
-    echo "+ bind: $OLLAMA_MODELS_DIR:/root/.ollama:rw"
-    echo "+ bind: $CACHE_DIR:/cache:rw"
+    echo "+ bind: $AGNT_DIR/agent.sh:/opt/agnt/agent.sh:ro"
+    echo "+ bind: $AGNT_DIR/mcp_server.sh:/opt/agnt/mcp_server.sh:ro"
     echo "+ bind: $SESSIONS_DIR:/opt/agnt/sessions:rw"
-    echo "+ publish: 127.0.0.1:$HOST_PORT:$CONTAINER_PORT"
+    if [[ "$RUNTIME" == "llama" ]]; then
+        echo "+ bind: $AGNT_DIR/llama.cpp:/opt/agnt/llama.cpp:rw"
+        echo "+ bind: $MODELS_DIR:/models:ro"
+        echo "+ bind: $CACHE_DIR:/cache:rw"
+        echo "+ publish: 127.0.0.1:$HOST_PORT:$CONTAINER_PORT"
+    elif [[ "$RUNTIME" == "ollama" ]]; then
+        echo "+ bind: $OLLAMA_MODELS_DIR:/root/.ollama:rw"
+        echo "+ publish: 127.0.0.1:$HOST_PORT:$CONTAINER_PORT"
+    fi
     echo "+ no resource flags or extra host package setup"
     exit 0
 fi
@@ -361,22 +389,49 @@ else
     bind_args=(
         -v "$AGNT_DIR/agent.sh:/opt/agnt/agent.sh:ro"
         -v "$AGNT_DIR/mcp_server.sh:/opt/agnt/mcp_server.sh:ro"
-        -v "$AGNT_DIR/llama.cpp:/opt/agnt/llama.cpp:rw"
-        -v "$MODELS_DIR:/models:ro"
-        -v "$OLLAMA_MODELS_DIR:/root/.ollama:rw"
-        -v "$CACHE_DIR:/cache:rw"
         -v "$SESSIONS_DIR:/opt/agnt/sessions:rw"
     )
     if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
         bind_args=(
             -v "$AGNT_DIR/agent.sh:/opt/agnt/agent.sh:ro,Z"
             -v "$AGNT_DIR/mcp_server.sh:/opt/agnt/mcp_server.sh:ro,Z"
-            -v "$AGNT_DIR/llama.cpp:/opt/agnt/llama.cpp:rw,Z"
-            -v "$MODELS_DIR:/models:ro,Z"
-            -v "$OLLAMA_MODELS_DIR:/root/.ollama:rw,Z"
-            -v "$CACHE_DIR:/cache:rw,Z"
             -v "$SESSIONS_DIR:/opt/agnt/sessions:rw,Z"
         )
+    fi
+
+    if [[ "$RUNTIME" == "llama" ]]; then
+        if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
+            bind_args+=(
+                -v "$AGNT_DIR/llama.cpp:/opt/agnt/llama.cpp:rw,Z"
+                -v "$MODELS_DIR:/models:ro,Z"
+                -v "$CACHE_DIR:/cache:rw,Z"
+            )
+        else
+            bind_args+=(
+                -v "$AGNT_DIR/llama.cpp:/opt/agnt/llama.cpp:rw"
+                -v "$MODELS_DIR:/models:ro"
+                -v "$CACHE_DIR:/cache:rw"
+            )
+        fi
+    elif [[ "$RUNTIME" == "ollama" ]]; then
+        if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
+            bind_args+=(-v "$OLLAMA_MODELS_DIR:/root/.ollama:rw,Z")
+        else
+            bind_args+=(-v "$OLLAMA_MODELS_DIR:/root/.ollama:rw")
+        fi
+    fi
+
+    publish_args=()
+    if [[ "$RUNTIME" == "llama" || "$RUNTIME" == "ollama" ]]; then
+        publish_args=(-p "127.0.0.1:$HOST_PORT:$CONTAINER_PORT")
+    fi
+
+    if [[ "$RUNTIME" == "llama" ]]; then
+        API_URL_IN_CONTAINER="http://127.0.0.1:${HOST_PORT}/v1/chat/completions"
+    elif [[ "$RUNTIME" == "ollama" ]]; then
+        API_URL_IN_CONTAINER="http://127.0.0.1:11434/v1/chat/completions"
+    else
+        API_URL_IN_CONTAINER="$HEALTH_URL"
     fi
 
     "$CONTAINER_RUNTIME" run -d \
@@ -386,13 +441,30 @@ else
         --add-host=host.containers.internal:host-gateway \
         --add-host=host.docker.internal:host-gateway \
         "${bind_args[@]}" \
-        -p "127.0.0.1:$HOST_PORT:$CONTAINER_PORT" \
+        "${publish_args[@]}" \
         --env AGNT_DIR=/opt/agnt \
         --env AGNT_MCP_SERVER=/opt/agnt/mcp_server.sh \
         --env AGNT_SESSIONS_DIR=/opt/agnt/sessions \
         --env AGNT_RUNTIME="$RUNTIME" \
+        --env AGNT_API_URL="$API_URL_IN_CONTAINER" \
+        --env LLAMA_API_URL="$API_URL_IN_CONTAINER" \
         "$CONTAINER_IMAGE" \
         tail -f /dev/null
+fi
+
+if container_running; then
+    if [[ "$RUNTIME" == "llama" ]] &&
+        "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" curl -fsS --max-time 3 http://127.0.0.1:9931/health >/dev/null 2>&1; then
+        echo "Inference endpoint is ready: $HEALTH_URL"
+        echo "Host runner ready: $CONTAINER_NAME"
+        exit 0
+    fi
+    if [[ "$RUNTIME" == "ollama" ]] &&
+        "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" curl -fsS --max-time 3 http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
+        echo "Inference endpoint is ready: $HEALTH_URL"
+        echo "Host runner ready: $CONTAINER_NAME"
+        exit 0
+    fi
 fi
 
 if [[ "$RUNTIME" == "llama" ]]; then
@@ -419,11 +491,19 @@ if [[ "$RUNTIME" == "llama" ]]; then
     fi
     if [[ "$MODEL" == /* ]]; then
         MODEL_NAME="$(basename -- "$MODEL")"
+        MODEL_PATH="$(realpath -e -- "$MODEL" 2>/dev/null || true)"
+        if [[ -z "$MODEL_PATH" || "$MODEL_PATH" != "$MODELS_DIR/"* ]]; then
+            echo "Container llama.cpp model must be inside $MODELS_DIR." >&2
+            echo "Copy or place the GGUF there, or pass a filename." >&2
+            exit 2
+        fi
+        MODEL_NAME="$(basename -- "$MODEL_PATH")"
     else
         MODEL_NAME="$MODEL"
+        MODEL_PATH="$MODELS_DIR/$MODEL_NAME"
     fi
-    if [[ ! -f "$MODELS_DIR/$MODEL_NAME" ]]; then
-        echo "GGUF model was not found: $MODELS_DIR/$MODEL_NAME" >&2
+    if [[ ! -f "$MODEL_PATH" ]]; then
+        echo "GGUF model was not found: $MODEL_PATH" >&2
         exit 2
     fi
     "$CONTAINER_RUNTIME" exec -d \
@@ -442,14 +522,31 @@ if [[ "$RUNTIME" == "llama" ]]; then
         --jinja
 elif [[ "$RUNTIME" == "ollama" ]]; then
     if ! "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" command -v ollama >/dev/null 2>&1; then
-        echo "Ollama is not installed in the dev-tools category container." >&2
-        echo "Install Ollama on the host instead, or add its binary to your dev-tools image." >&2
-        exit 1
+        if [[ "$INSTALL_OLLAMA" == "1" ]]; then
+            echo "Installing Ollama inside agnt-host."
+            "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" \
+                bash -lc 'curl -fsSL https://ollama.com/install.sh | sh'
+        else
+            echo "Ollama is not installed in agnt-host." >&2
+            echo "Re-run with --install-ollama, or enter the runner and install it interactively:" >&2
+            echo "  $CONTAINER_RUNTIME exec -it $CONTAINER_NAME bash" >&2
+            echo "  curl -fsSL https://ollama.com/install.sh | sh" >&2
+            exit 1
+        fi
     fi
     "$CONTAINER_RUNTIME" exec -d \
         --env OLLAMA_HOST=0.0.0.0:11434 \
         "$CONTAINER_NAME" \
         ollama serve
+    if [[ "$PULL_MODEL" == "1" && -n "$MODEL" ]]; then
+        for attempt in $(seq 1 30); do
+            if "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" curl -fsS --max-time 2 http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
+                break
+            fi
+            sleep 1
+        done
+        "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" ollama pull "$MODEL"
+    fi
 fi
 
 if [[ "$RUNTIME" != "openai" ]]; then
@@ -465,7 +562,7 @@ if [[ "$SMOKE" == "1" && "$RUNTIME" == "llama" ]]; then
         "$CONTAINER_NAME" \
         /opt/agnt/agent.sh \
         --session container-smoke \
-        --workspace /workspaces/PRC \
+        --workspace /opt/agnt \
         --result-only \
         "Reply exactly: CONTAINER_OK"
 fi
