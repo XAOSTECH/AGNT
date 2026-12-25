@@ -13,8 +13,7 @@ Start a local inference runtime host process.
 Environment:
   AGNT_RUNTIME  llama, ollama or openai
 
-For llama.cpp and Ollama, host mode execs the host runtime and container
-mode reuses the agnt-host dev-tools container.
+llama.cpp and Ollama dispatchers always reuse the agnt-host container.
 For an openai runtime, AGNT_API_URL is used and no process is started.
 EOF
 }
