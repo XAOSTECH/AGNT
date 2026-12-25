@@ -9,10 +9,9 @@
         "id": "mistral",
         "name": "AGNT Ollama mistral",
         "url": "http://127.0.0.1:11434/v1/chat/completions",
-        "apiType": "chat-completions",
         "toolCalling": true,
         "vision": false,
-        "contextWindow": 32768,
+        "maxInputTokens": 32768,
         "maxOutputTokens": 4096
       }
     ]

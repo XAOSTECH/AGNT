@@ -10,6 +10,7 @@
   "mounts": [
     "source=${localWorkspaceFolder}/AGNT/agent.sh,target=/opt/agnt/agent.sh,type=bind,readonly",
     "source=${localWorkspaceFolder}/AGNT/mcp_server.sh,target=/opt/agnt/mcp_server.sh,type=bind,readonly",
+    "source=${localWorkspaceFolder}/AGNT/vscode-setup.sh,target=/opt/agnt/vscode-setup.sh,type=bind,readonly",
     "source=${localWorkspaceFolder}/AGNT/sessions,target=/opt/agnt/sessions,type=bind"
   ],
   "containerEnv": {
@@ -19,13 +20,15 @@
     "AGNT_API_URL": "http://host.containers.internal:11434/v1/chat/completions",
     "AGNT_MODEL_NAME": "mistral",
     "AGNT_OLLAMA_MODEL": "mistral",
-    "AGNT_APPROVAL_MODE": "allow",
+    "AGNT_VSCODE_APPROVAL_MODE": "allow",
     "AGNT_MCP_ALLOW_EXEC": "0"
   },
   "customizations": {
     "vscode": {
       "settings": {
-        "terminal.integrated.cwd": "/workspaces/AGNT"
+        "terminal.integrated.cwd": "/workspaces/AGNT",
+        "chat.agentHost.byokModels.enabled": true,
+        "chat.agentHost.byokModels.directEndpoints.enabled": true
       },
       "extensions": [
         "github.copilot",

@@ -32,6 +32,7 @@ Options:
   --chat-models-file PATH
   --chat-model-name NAME
   --approval-mode ask|allow|deny
+  --print-mounts
   --check
   --dry-run
   -h, --help
@@ -45,14 +46,15 @@ The Ollama API key field is a non-secret dummy value because Ollama ignores auth
 EOF
 }
 
-WORKSPACE="${AGNT_WORKSPACE:-$SCRIPT_DIR}"
+WORKSPACE="${AGNT_WORKSPACE:-$PWD}"
 MODEL="${AGNT_OLLAMA_MODEL:-mistral}"
 CONTEXT_WINDOW="${AGNT_CHAT_CONTEXT_WINDOW:-32768}"
 CHAT_MODEL_NAME="${AGNT_CHAT_MODEL_NAME:-AGNT Ollama $MODEL}"
 CHAT_MODELS_FILE="${AGNT_CHAT_MODELS_FILE:-}"
 CHAT_URL="${AGNT_CHAT_URL:-}"
-APPROVAL_MODE="${AGNT_APPROVAL_MODE:-allow}"
+APPROVAL_MODE="${AGNT_VSCODE_APPROVAL_MODE:-allow}"
 CHECK_ONLY=0
+PRINT_MOUNTS=0
 DRY_RUN=0
 
 in_container() {
@@ -121,6 +123,10 @@ while [[ $# -gt 0 ]]; do
             CHECK_ONLY=1
             shift
             ;;
+        --print-mounts)
+            PRINT_MOUNTS=1
+            shift
+            ;;
         --dry-run)
             DRY_RUN=1
             shift
@@ -136,6 +142,36 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+if [[ "$PRINT_MOUNTS" == "1" ]]; then
+    cat <<EOF
+{
+  "mounts": [
+    "source=\${localEnv:AGNT_DIR}/agent.sh,target=/opt/agnt/agent.sh,type=bind,readonly",
+    "source=\${localEnv:AGNT_DIR}/mcp_server.sh,target=/opt/agnt/mcp_server.sh,type=bind,readonly",
+    "source=\${localEnv:AGNT_DIR}/vscode-setup.sh,target=/opt/agnt/vscode-setup.sh,type=bind,readonly",
+    "source=\${localEnv:AGNT_DIR}/sessions,target=/opt/agnt/sessions,type=bind"
+  ],
+  "containerEnv": {
+    "AGNT_DIR": "/opt/agnt",
+    "AGNT_RUNTIME": "ollama",
+    "AGNT_API_URL": "http://host.containers.internal:11434/v1/chat/completions",
+    "AGNT_MODEL_NAME": "mistral",
+    "AGNT_OLLAMA_MODEL": "mistral",
+    "AGNT_VSCODE_APPROVAL_MODE": "allow"
+  },
+  "customizations": {
+    "vscode": {
+      "settings": {
+        "chat.agentHost.byokModels.enabled": true,
+        "chat.agentHost.byokModels.directEndpoints.enabled": true
+      }
+    }
+  }
+}
+EOF
+    exit 0
+fi
 
 if [[ ! -d "$WORKSPACE" ]]; then
     echo "vscode-setup.sh: workspace not found: $WORKSPACE" >&2
@@ -229,6 +265,31 @@ if [[ "$CHECK_ONLY" == "1" ]]; then
         exit 1
     fi
 
+    if [[ -f "$CHAT_MODELS_FILE" ]] \
+        && ! jq -e --arg model "$MODEL" '
+            any(.[]?;
+                .vendor == "customendpoint"
+                and .apiType == "chat-completions"
+                and any(.models[]?;
+                    .id == $model
+                    and .toolCalling == true
+                    and (.maxInputTokens // 0) > 0
+                    and (.maxOutputTokens // 0) > 0))
+        ' "$CHAT_MODELS_FILE" >/dev/null 2>&1; then
+        echo "vscode-setup.sh: custom endpoint model configuration is incomplete." >&2
+        exit 1
+    fi
+
+    WORKSPACE_SETTINGS="$WORKSPACE/.vscode/settings.json"
+    if [[ -f "$WORKSPACE_SETTINGS" ]] \
+        && ! jq -e '
+            ."chat.agentHost.byokModels.enabled" == true
+            and ."chat.agentHost.byokModels.directEndpoints.enabled" == true
+        ' "$WORKSPACE_SETTINGS" >/dev/null 2>&1; then
+        echo "vscode-setup.sh: Copilot harness BYOK settings are not enabled." >&2
+        exit 1
+    fi
+
     TAGS_URL=""
     case "$CHAT_URL" in
         */v1/chat/completions)
@@ -266,6 +327,7 @@ fi
 if [[ "$DRY_RUN" == "1" ]]; then
     echo "+ write MCP config"
     echo "+ merge Chat model provider"
+    echo "+ enable Copilot harness BYOK settings"
     exit 0
 fi
 
@@ -302,10 +364,9 @@ jq -n \
             id:$model,
             name:$model_name,
             url:$url,
-            apiType:"chat-completions",
             toolCalling:true,
             vision:false,
-            contextWindow:$context,
+            maxInputTokens:$context,
             maxOutputTokens:4096
           }
         ]
@@ -352,7 +413,65 @@ jq -n \
         }
       }
     }' >"$MCP_FILE.tmp"
-mv -- "$MCP_FILE.tmp" "$MCP_FILE"
+
+if [[ -f "$MCP_FILE" ]]; then
+    cp -- "$MCP_FILE" "$MCP_FILE.bak"
+    if ! jq -e 'type == "object"' "$MCP_FILE" >/dev/null 2>&1; then
+        echo "vscode-setup.sh: existing MCP config is not a JSON object." >&2
+        echo "Backed up at $MCP_FILE.bak" >&2
+        exit 1
+    fi
+    jq -n \
+        --slurpfile current "$MCP_FILE" \
+        --slurpfile agnt "$MCP_FILE.tmp" \
+        '($current[0] // {}) as $base
+         | $base
+         | .mcpServers=((.mcpServers // {}) + $agnt[0].mcpServers)' \
+        >"$MCP_FILE.merged"
+    mv -- "$MCP_FILE.merged" "$MCP_FILE"
+else
+    mv -- "$MCP_FILE.tmp" "$MCP_FILE"
+fi
+rm -f -- "$MCP_FILE.tmp"
+
+merge_boolean_setting() {
+    local settings_file="$1"
+    local setting_name="$2"
+    local setting_value="$3"
+
+    mkdir -p -- "$(dirname -- "$settings_file")"
+    if [[ -f "$settings_file" ]]; then
+        if ! jq -e 'type == "object"' "$settings_file" >/dev/null 2>&1; then
+            echo "vscode-setup.sh: settings file is not valid JSON: $settings_file" >&2
+            echo "Add $setting_name=$setting_value manually." >&2
+            return 0
+        fi
+        cp -- "$settings_file" "$settings_file.bak"
+        jq -n \
+            --slurpfile current "$settings_file" \
+            --arg name "$setting_name" \
+            --argjson value "$setting_value" \
+            '$current[0] | .[$name]=$value' \
+            >"$settings_file.tmp"
+        mv -- "$settings_file.tmp" "$settings_file"
+    else
+        jq -n \
+            --arg name "$setting_name" \
+            --argjson value "$setting_value" \
+            '{($name):$value}' \
+            >"$settings_file"
+    fi
+}
+
+WORKSPACE_SETTINGS="$WORKSPACE/.vscode/settings.json"
+merge_boolean_setting "$WORKSPACE_SETTINGS" "chat.agentHost.byokModels.enabled" "true"
+merge_boolean_setting "$WORKSPACE_SETTINGS" "chat.agentHost.byokModels.directEndpoints.enabled" "true"
+
+MACHINE_SETTINGS="${VSCODE_MACHINE_SETTINGS:-$HOME/.vscode-server/data/Machine/settings.json}"
+if [[ -d "$(dirname -- "$MACHINE_SETTINGS")" ]]; then
+    merge_boolean_setting "$MACHINE_SETTINGS" "chat.agentHost.byokModels.enabled" "true"
+    merge_boolean_setting "$MACHINE_SETTINGS" "chat.agentHost.byokModels.directEndpoints.enabled" "true"
+fi
 
 echo
 echo "VS Code setup complete."

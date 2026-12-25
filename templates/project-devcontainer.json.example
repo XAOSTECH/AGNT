@@ -1,0 +1,38 @@
+{
+  "name": "Project with AGNT",
+  "image": "devcontrol/dev-tools:latest",
+  "remoteUser": "dev-tools",
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspaces/project,type=bind",
+  "workspaceFolder": "/workspaces/project",
+  "runArgs": [
+    "--add-host=host.containers.internal:host-gateway",
+    "--add-host=host.docker.internal:host-gateway"
+  ],
+  "mounts": [
+    "source=${localEnv:AGNT_DIR}/agent.sh,target=/opt/agnt/agent.sh,type=bind,readonly",
+    "source=${localEnv:AGNT_DIR}/mcp_server.sh,target=/opt/agnt/mcp_server.sh,type=bind,readonly",
+    "source=${localEnv:AGNT_DIR}/vscode-setup.sh,target=/opt/agnt/vscode-setup.sh,type=bind,readonly",
+    "source=${localEnv:AGNT_DIR}/sessions,target=/opt/agnt/sessions,type=bind"
+  ],
+  "containerEnv": {
+    "AGNT_DIR": "/opt/agnt",
+    "AGNT_WORKSPACE": "/workspaces/project",
+    "AGNT_RUNTIME": "ollama",
+    "AGNT_API_URL": "http://host.containers.internal:11434/v1/chat/completions",
+    "AGNT_MODEL_NAME": "mistral",
+    "AGNT_OLLAMA_MODEL": "mistral",
+    "AGNT_VSCODE_APPROVAL_MODE": "allow",
+    "AGNT_MCP_ALLOW_EXEC": "0"
+  },
+  "customizations": {
+    "vscode": {
+      "settings": {
+        "chat.agentHost.byokModels.enabled": true,
+        "chat.agentHost.byokModels.directEndpoints.enabled": true
+      },
+      "extensions": [
+        "GitHub.copilot-chat"
+      ]
+    }
+  }
+}
