@@ -140,11 +140,23 @@ if [[ -z "$CHAT_TEXT" ]]; then
 fi
 echo "PASS: chat completion returned text"
 
+PROOF_REL=".tmp/agnt-mcp-write-proof-$$.txt"
+PROOF_ABS="$WORKSPACE/$PROOF_REL"
+mkdir -p -- "$WORKSPACE/.tmp"
+rm -f -- "$PROOF_ABS"
+trap 'rm -f -- "$PROOF_ABS"' EXIT
+
 MCP_OUTPUT="$(printf '%s\n' \
     '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-25","capabilities":{},"clientInfo":{"name":"vscode-smoke","version":"1"}}}' \
     '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
     '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"file_read","arguments":{"path":"agent.sh"}}}' \
+    "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"codebase_search\",\"arguments\":{\"query\":\"codebase_search\",\"path\":\"AGNT\",\"limit\":20}}}" \
+    '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"git_status","arguments":{}}}' \
+    "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"file_write\",\"arguments\":{\"path\":\"$PROOF_REL\",\"content\":\"proof-v1\"}}}" \
+    "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"file_replace\",\"arguments\":{\"path\":\"$PROOF_REL\",\"old_text\":\"proof-v1\",\"new_text\":\"proof-v2\"}}}" \
+    "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"file_read\",\"arguments\":{\"path\":\"$PROOF_REL\"}}}" \
     | AGNT_WORKSPACE="$WORKSPACE" \
+        AGNT_AGENT_MODE=act \
         AGNT_APPROVAL_MODE=allow \
         "$MCP_SERVER")"
 
@@ -157,7 +169,11 @@ fi
 if ! jq -e \
     '.id == 2
         and any(.result.tools[]?; .name == "file_read")
-        and any(.result.tools[]?; .name == "list_dir")' \
+        and any(.result.tools[]?; .name == "list_dir")
+        and any(.result.tools[]?; .name == "codebase_search")
+        and any(.result.tools[]?; .name == "git_status")
+        and any(.result.tools[]?; .name == "file_write")
+        and any(.result.tools[]?; .name == "file_replace")' \
     >/dev/null 2>&1 \
     <<<"$(printf '%s\n' "$MCP_OUTPUT" | jq -c 'select(.id == 2)' 2>/dev/null)"; then
     echo "Smoke check failed: MCP tool list is incomplete." >&2
@@ -172,4 +188,38 @@ if ! jq -e \
     exit 1
 fi
 echo "PASS: MCP initialize, tool list and workspace read"
+
+if ! jq -e '.id == 4 and (.result.content[0].text | contains("codebase_search"))' >/dev/null 2>&1 \
+    <<<"$(printf '%s\n' "$MCP_OUTPUT" | jq -c 'select(.id == 4)' 2>/dev/null)"; then
+    echo "Smoke check failed: MCP codebase search failed." >&2
+    exit 1
+fi
+
+if ! jq -e '.id == 5 and (.result.content[0].text | length > 0)' >/dev/null 2>&1 \
+    <<<"$(printf '%s\n' "$MCP_OUTPUT" | jq -c 'select(.id == 5)' 2>/dev/null)"; then
+    echo "Smoke check failed: MCP Git status failed." >&2
+    exit 1
+fi
+
+if ! jq -e '.id == 6 and (.result.content[0].text | contains("File written successfully"))' >/dev/null 2>&1 \
+    <<<"$(printf '%s\n' "$MCP_OUTPUT" | jq -c 'select(.id == 6)' 2>/dev/null)"; then
+    echo "Smoke check failed: MCP file create failed." >&2
+    exit 1
+fi
+
+if ! jq -e '.id == 7 and (.result.content[0].text | contains("Exact text replaced successfully"))' >/dev/null 2>&1 \
+    <<<"$(printf '%s\n' "$MCP_OUTPUT" | jq -c 'select(.id == 7)' 2>/dev/null)"; then
+    echo "Smoke check failed: MCP file replace failed." >&2
+    exit 1
+fi
+
+if ! jq -e '.id == 8 and (.result.content[0].text == "proof-v2")' >/dev/null 2>&1 \
+    <<<"$(printf '%s\n' "$MCP_OUTPUT" | jq -c 'select(.id == 8)' 2>/dev/null)"; then
+    echo "Smoke check failed: MCP file verification failed." >&2
+    exit 1
+fi
+
+echo "PASS: MCP codebase search"
+echo "PASS: MCP Git status"
+echo "PASS: MCP file create, replace and read"
 echo "PASS: AGNT VS Code container smoke check"

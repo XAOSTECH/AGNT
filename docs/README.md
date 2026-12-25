@@ -215,6 +215,15 @@ bash AGNT/vscode-smoke.sh \
 
 The smoke script verifies the endpoint, model, MCP initialization, tool list and workspace file read. It does not start, pull or install anything.
 
+The smoke script also proves MCP file editing:
+
+- creates a uniquely named `.tmp/agnt-mcp-write-proof-*.txt` file;
+- replaces `proof-v1` with `proof-v2`;
+- reads the replaced content;
+- removes only the temporary proof file.
+
+It verifies codebase search and read-only Git status at the same time.
+
 Ready-to-copy references:
 
 - [MCP config](./templates/vscode-mcp.json.example)
