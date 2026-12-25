@@ -59,6 +59,7 @@ COMPACT_KEEP_MESSAGES="${AGNT_COMPACT_KEEP_MESSAGES:-12}"
 API_TIMEOUT="${AGNT_API_TIMEOUT:-3600}"
 MODEL_NAME="${AGNT_MODEL_NAME:-${AGNT_OLLAMA_MODEL:-}}"
 RESULT_ONLY="${AGNT_RESULT_ONLY:-0}"
+AGENT_MODE="${AGNT_AGENT_MODE:-act}"
 SUBAGENT_DEPTH="${AGNT_SUBAGENT_DEPTH:-0}"
 MAX_SUBAGENT_DEPTH="${AGNT_MAX_SUBAGENT_DEPTH:-2}"
 PARENT_SESSION_ID="${AGNT_PARENT_SESSION_ID:-}"
@@ -93,6 +94,8 @@ Run the reusable host AGNT loop against an OpenAI-compatible local endpoint.
 Options:
   -s, --session ID  Use a persistent session ID
   -w, --workspace PATH  Use PATH as the MCP workspace
+  --plan            Read-only planning mode
+  --act             Allow approved workspace edits
   --resume ID       Resume a persistent session
   --clear           Start the selected session with no retained context
   --result-only     Print only the final sub-agent answer
@@ -122,6 +125,7 @@ Environment:
   AGNT_MAX_SUBAGENT_BATCH  Maximum tasks in one batch
   AGNT_ALLOW_SUBAGENTS  Set 0 to disable sub-agent spawning
   AGNT_RESULT_ONLY      Print only the final sub-agent answer
+  AGNT_AGENT_MODE       plan or act
 
 No API key or BYOK configuration is required.
 EOF
@@ -154,6 +158,16 @@ while [[ $# -gt 0 ]]; do
             AGENT_FLAGS+=(--clear)
             shift
             ;;
+        --plan)
+            AGENT_MODE="plan"
+            AGENT_FLAGS+=(--plan)
+            shift
+            ;;
+        --act)
+            AGENT_MODE="act"
+            AGENT_FLAGS+=(--act)
+            shift
+            ;;
         --result-only)
             RESULT_ONLY=1
             AGENT_FLAGS+=(--result-only)
@@ -173,6 +187,16 @@ done
 in_container() {
     [[ -f /.dockerenv || -f /run/.containerenv ]]
 }
+
+case "${AGNT_MODE:-container}" in
+    container)
+        ;;
+    *)
+        echo "agent.sh: host agent execution is disabled." >&2
+        echo "Use AGNT_MODE=container or run inside a project devcontainer." >&2
+        exit 2
+        ;;
+esac
 
 if [[ "${AGNT_MODE:-container}" == "container" ]] \
     && [[ "${AGNT_RUNNING_IN_CONTAINER:-0}" != "1" ]] \
@@ -249,6 +273,7 @@ if [[ "${AGNT_MODE:-container}" == "container" ]] \
         AGNT_WORKSPACE=/workspace
         AGNT_SESSIONS_DIR=/opt/agnt/sessions
         AGNT_APPROVAL_MODE="$APPROVAL_MODE"
+        AGNT_AGENT_MODE="$AGENT_MODE"
         AGNT_ALLOW_SUBAGENTS="${AGNT_ALLOW_SUBAGENTS:-1}"
     )
 
@@ -293,6 +318,15 @@ if [[ ! -d "$WORKSPACE" ]]; then
 fi
 WORKSPACE="$(cd -- "$WORKSPACE" && pwd -P)"
 
+case "$AGENT_MODE" in
+    plan | act)
+        ;;
+    *)
+        echo "agent.sh: AGNT_AGENT_MODE must be plan or act" >&2
+        exit 2
+        ;;
+esac
+
 if [[ -n "$PARENT_SESSION_DIR" ]]; then
     SESSION_DIR="$PARENT_SESSION_DIR/subagents/$SESSION_ID"
 else
@@ -301,6 +335,24 @@ fi
 MESSAGES_FILE="$SESSION_DIR/messages.json"
 TRANSCRIPT_FILE="$SESSION_DIR/transcript.jsonl"
 STATE_FILE="$SESSION_DIR/state.json"
+
+PROJECT_RULES=""
+append_project_rules() {
+    local rules_file="$1"
+    local rules_text=""
+    [[ -f "$rules_file" ]] || return 0
+    rules_text="$(head -c 16384 -- "$rules_file" 2>/dev/null || true)"
+    [[ -n "$rules_text" ]] || return 0
+    if [[ -n "$PROJECT_RULES" ]]; then
+        PROJECT_RULES+=$'\n\n'
+    fi
+    PROJECT_RULES+="[$rules_file]"$'\n'"$rules_text"
+}
+
+append_project_rules "$WORKSPACE/.agnt/rules.md"
+append_project_rules "$WORKSPACE/AGENT.md"
+append_project_rules "$WORKSPACE/.github/AGENT.md"
+append_project_rules "$WORKSPACE/AGENTS.md"
 
 SYSTEM_PROMPT="You are a meticulous senior software engineer and technical writer working inside a project workspace.
 To call a tool, respond only with one raw JSON object. Do not use markdown fences or commentary.
@@ -314,6 +366,7 @@ Available tools:
 6. sys_exec: {\"tool\":\"sys_exec\",\"arguments\":{\"command\":\"git status --short\"}}
 7. spawn_subagent: {\"tool\":\"spawn_subagent\",\"arguments\":{\"name\":\"focused-task\",\"task\":\"Inspect one bounded subtask and return a verified summary.\"}}
 8. spawn_subagents: {\"tool\":\"spawn_subagents\",\"arguments\":{\"tasks\":[{\"name\":\"review-code\",\"task\":\"Review one area and report findings.\"}]}}
+9. repo_map: {\"tool\":\"repo_map\",\"arguments\":{\"path\":\".\",\"limit\":300}}
 
 Mandatory workflow:
 - Work continuously until the task is complete or blocked.
@@ -326,7 +379,16 @@ Mandatory workflow:
 - Do not spawn subagents for trivial steps or merely to duplicate the same context.
 - Synthesise subagent findings and verify their claims before reporting completion.
 - When blocked by approval or missing information, stop and explain the blocker.
-- Do not claim a test or runtime action that was not performed."
+- Do not claim a test or runtime action that was not performed.
+- Active agent mode: $AGENT_MODE.
+- In plan mode, use only read/list/repository-map tools and never edit files or run mutating commands."
+
+if [[ -n "$PROJECT_RULES" ]]; then
+    SYSTEM_PROMPT+="
+
+Project instructions:
+$PROJECT_RULES"
+fi
 
 TOOLS="$(jq -nc '[
     {
@@ -413,6 +475,20 @@ TOOLS="$(jq -nc '[
                     }
                 },
                 required:["tasks"]
+            }
+        }
+    },
+    {
+        type:"function",
+        function:{
+            name:"repo_map",
+            description:"List the workspace repository map, including prioritised project files.",
+            parameters:{
+                type:"object",
+                properties:{
+                    path:{type:"string",description:"Relative repository directory."},
+                    limit:{type:"integer",description:"Maximum file entries."}
+                }
             }
         }
     }
@@ -662,6 +738,7 @@ coproc MCP { env \
     AGNT_SUBAGENT_MAX_OUTPUT="${AGNT_SUBAGENT_MAX_OUTPUT:-16384}" \
     AGNT_MAX_SUBAGENT_BATCH="${AGNT_MAX_SUBAGENT_BATCH:-3}" \
     AGNT_ALLOW_SUBAGENTS="${AGNT_ALLOW_SUBAGENTS:-1}" \
+    AGNT_AGENT_MODE="$AGENT_MODE" \
     AGNT_MODEL_NAME="$MODEL_NAME" \
     AGNT_API_URL="$LOCAL_LLM_API" \
     AGNT_MCP_ALLOW_EXEC="${AGNT_MCP_ALLOW_EXEC:-0}" \
@@ -933,7 +1010,7 @@ case "$COMPLEXITY" in
         TOOLS='[]'
         MAX_ITERATIONS=1
         # Only reset the system prompt for sessions that have no prior conversation.
-        if [[ "$(jq 'length' <<<"$MESSAGES")" -le 1 ]]; then
+        if [[ "$AGENT_MODE" != "plan" ]] && [[ "$(jq 'length' <<<"$MESSAGES")" -le 1 ]]; then
             SYSTEM_PROMPT="You are a helpful assistant. Reply directly in plain text without tool calls."
             MESSAGES="$(jq -c --arg sys "$SYSTEM_PROMPT" '
                 if length > 0 and .[0].role == "system" then .[0].content = $sys
@@ -947,6 +1024,16 @@ case "$COMPLEXITY" in
         MAX_ITERATIONS=5
         ;;
 esac
+
+if [[ "$AGENT_MODE" == "plan" ]]; then
+    TOOLS="$(jq -c '[.[]|select(.function.name|IN("list_dir","file_read","repo_map"))]' <<<"$TOOLS")"
+    MAX_ITERATIONS=10
+    if [[ "$RESULT_ONLY" == "0" ]]; then
+        echo -e "\033[1;34m[mode: plan | read-only tools]\033[0m"
+    fi
+elif [[ "$RESULT_ONLY" == "0" ]]; then
+    echo -e "\033[1;34m[mode: act | edits require approval]\033[0m"
+fi
 
 if [[ ${#POSITIONAL[@]} -gt 0 ]]; then
     PROMPT="$(printf '%s ' "${POSITIONAL[@]}")"

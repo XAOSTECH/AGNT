@@ -5,6 +5,7 @@ set -o pipefail
 
 AGNT_WORKSPACE="${AGNT_WORKSPACE:-$PWD}"
 APPROVAL_MODE="${AGNT_APPROVAL_MODE:-ask}"
+AGENT_MODE="${AGNT_AGENT_MODE:-act}"
 MAX_FILE_BYTES="${AGNT_MAX_FILE_BYTES:-1048576}"
 ALLOW_EXEC="${AGNT_MCP_ALLOW_EXEC:-0}"
 EXEC_TIMEOUT="${AGNT_MCP_EXEC_TIMEOUT:-30}"
@@ -31,6 +32,15 @@ if [[ ! -d "$AGNT_WORKSPACE" ]]; then
     exit 2
 fi
 ROOT="$(cd -- "$AGNT_WORKSPACE" && pwd -P)"
+
+case "$AGENT_MODE" in
+    plan | act)
+        ;;
+    *)
+        echo "Invalid AGNT_AGENT_MODE: $AGENT_MODE" >&2
+        exit 2
+        ;;
+esac
 
 send_result() {
     local id="$1"
@@ -206,6 +216,7 @@ spawn_subagent_task() {
             AGNT_APPROVAL_MODE="$APPROVAL_MODE" \
             AGNT_MCP_ALLOW_EXEC="$ALLOW_EXEC" \
             AGNT_MCP_EXEC_TIMEOUT="$EXEC_TIMEOUT" \
+            AGNT_AGENT_MODE="$AGENT_MODE" \
             AGNT_API_URL="${AGNT_API_URL:-}" \
             AGNT_MODEL_NAME="${AGNT_MODEL_NAME:-}" \
             LLAMA_API_URL="${LLAMA_API_URL:-}" \
@@ -232,6 +243,7 @@ spawn_subagent_task() {
             AGNT_APPROVAL_MODE="$APPROVAL_MODE" \
             AGNT_MCP_ALLOW_EXEC="$ALLOW_EXEC" \
             AGNT_MCP_EXEC_TIMEOUT="$EXEC_TIMEOUT" \
+            AGNT_AGENT_MODE="$AGENT_MODE" \
             AGNT_API_URL="${AGNT_API_URL:-}" \
             AGNT_MODEL_NAME="${AGNT_MODEL_NAME:-}" \
             LLAMA_API_URL="${LLAMA_API_URL:-}" \
@@ -305,6 +317,31 @@ arg_is_in_workspace() {
     path_is_in_workspace "$resolved"
 }
 
+plan_command_is_allowed() {
+    local command_name="$1"
+    shift
+
+    case "$command_name" in
+        git)
+            [[ $# -gt 0 ]] || return 1
+            case "$1" in
+                status | diff | log | show | grep | branch | rev-parse | ls-files | check-ignore | check-ref-format)
+                    return 0
+                    ;;
+                *)
+                    return 1
+                    ;;
+            esac
+            ;;
+        ls | pwd | find | rg | grep | cat | head | tail | wc | stat | file | which | jq | sed | awk | sort | cut | tr | diff | test | true | false | env | printf | echo | dirname | basename | realpath | uname | date | nproc | lscpu | free | df | du | ps)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
 command_is_allowed() {
     local command_name="$1"
     shift
@@ -353,10 +390,17 @@ execute_command() {
     }
 
     local command_name="${argv[0]}"
-    command_is_allowed "$command_name" "${argv[@]:1}" || {
-        echo "Command is not allowed: $command_name"
-        return 1
-    }
+    if [[ "$AGENT_MODE" == "plan" ]]; then
+        plan_command_is_allowed "$command_name" "${argv[@]:1}" || {
+            echo "Plan mode denies mutating or build commands: $command_name"
+            return 1
+        }
+    else
+        command_is_allowed "$command_name" "${argv[@]:1}" || {
+            echo "Command is not allowed: $command_name"
+            return 1
+        }
+    fi
 
     local arg
     local resolved_arg=""
@@ -447,24 +491,41 @@ while IFS= read -r line; do
     fi
 
     if [[ "$method" == "tools/list" ]]; then
-        jq -nc \
-            --argjson id "$id" \
-            '{
-                jsonrpc:"2.0",
-                id:$id,
-                result:{
-                    tools:[
-                        {name:"list_dir",description:"List a directory inside the selected workspace.",inputSchema:{type:"object",properties:{path:{type:"string"}},required:["path"]}},
-                        {name:"file_read",description:"Read a text file inside the selected workspace.",inputSchema:{type:"object",properties:{path:{type:"string"}},required:["path"]}},
-                        {name:"file_write",description:"Create a brand-new text file inside the workspace.",inputSchema:{type:"object",properties:{path:{type:"string"},content:{type:"string"}},required:["path","content"]}},
-                        {name:"file_append",description:"Append text to an existing workspace file.",inputSchema:{type:"object",properties:{path:{type:"string"},content:{type:"string"}},required:["path","content"]}},
-                        {name:"file_replace",description:"Replace one exact text block in an existing workspace file.",inputSchema:{type:"object",properties:{path:{type:"string"},old_text:{type:"string"},new_text:{type:"string"}},required:["path","old_text","new_text"]}},
-                        {name:"sys_exec",description:"Run an allowlisted command inside the workspace.",inputSchema:{type:"object",properties:{command:{type:"string"}},required:["command"]}},
-                        {name:"spawn_subagent",description:"Spawn one bounded sub-agent for an independent subtask.",inputSchema:{type:"object",properties:{name:{type:"string"},task:{type:"string"}},required:["task"]}},
-                        {name:"spawn_subagents",description:"Spawn a small group of bounded sub-agents sequentially.",inputSchema:{type:"object",properties:{tasks:{type:"array",items:{type:"object",properties:{name:{type:"string"},task:{type:"string"}},required:["task"]}}},required:["tasks"]}}
-                    ]
-                }
-            }'
+        if [[ "$AGENT_MODE" == "plan" ]]; then
+            jq -nc \
+                --argjson id "$id" \
+                '{
+                    jsonrpc:"2.0",
+                    id:$id,
+                    result:{
+                        tools:[
+                            {name:"list_dir",description:"List a directory inside the selected workspace.",inputSchema:{type:"object",properties:{path:{type:"string"}},required:["path"]}},
+                            {name:"file_read",description:"Read a text file inside the selected workspace.",inputSchema:{type:"object",properties:{path:{type:"string"}},required:["path"]}},
+                            {name:"repo_map",description:"List a lightweight repository file map inside the workspace.",inputSchema:{type:"object",properties:{path:{type:"string"},limit:{type:"integer"}}}}
+                        ]
+                    }
+                }'
+        else
+            jq -nc \
+                --argjson id "$id" \
+                '{
+                    jsonrpc:"2.0",
+                    id:$id,
+                    result:{
+                        tools:[
+                            {name:"list_dir",description:"List a directory inside the selected workspace.",inputSchema:{type:"object",properties:{path:{type:"string"}},required:["path"]}},
+                            {name:"file_read",description:"Read a text file inside the selected workspace.",inputSchema:{type:"object",properties:{path:{type:"string"}},required:["path"]}},
+                            {name:"file_write",description:"Create a brand-new text file inside the workspace.",inputSchema:{type:"object",properties:{path:{type:"string"},content:{type:"string"}},required:["path","content"]}},
+                            {name:"file_append",description:"Append text to an existing workspace file.",inputSchema:{type:"object",properties:{path:{type:"string"},content:{type:"string"}},required:["path","content"]}},
+                            {name:"file_replace",description:"Replace one exact text block in an existing workspace file.",inputSchema:{type:"object",properties:{path:{type:"string"},old_text:{type:"string"},new_text:{type:"string"}},required:["path","old_text","new_text"]}},
+                            {name:"sys_exec",description:"Run an allowlisted command inside the workspace.",inputSchema:{type:"object",properties:{command:{type:"string"}},required:["command"]}},
+                            {name:"repo_map",description:"List a lightweight repository file map inside the workspace.",inputSchema:{type:"object",properties:{path:{type:"string"},limit:{type:"integer"}}}},
+                            {name:"spawn_subagent",description:"Spawn one bounded sub-agent for an independent subtask.",inputSchema:{type:"object",properties:{name:{type:"string"},task:{type:"string"}},required:["task"]}},
+                            {name:"spawn_subagents",description:"Spawn a small group of bounded sub-agents sequentially.",inputSchema:{type:"object",properties:{tasks:{type:"array",items:{type:"object",properties:{name:{type:"string"},task:{type:"string"}},required:["task"]}}},required:["tasks"]}}
+                        ]
+                    }
+                }'
+        fi
         continue
     fi
 
@@ -525,6 +586,10 @@ while IFS= read -r line; do
                 send_error "$id" "file_write requires a path"
                 continue
             }
+            if [[ "$AGENT_MODE" == "plan" ]]; then
+                send_result "$id" "PLAN MODE DENIED: file writes are not allowed."
+                continue
+            fi
             resolved="$(resolve_path "$path")"
             if ! path_is_in_workspace "$resolved"; then
                 send_result "$id" "Error: path is outside the selected workspace: $path"
@@ -546,6 +611,10 @@ while IFS= read -r line; do
                 send_error "$id" "file_append requires a path"
                 continue
             }
+            if [[ "$AGENT_MODE" == "plan" ]]; then
+                send_result "$id" "PLAN MODE DENIED: file appends are not allowed."
+                continue
+            fi
             resolved="$(resolve_path "$path")"
             if ! path_is_in_workspace "$resolved"; then
                 send_result "$id" "Error: path is outside the selected workspace: $path"
@@ -567,6 +636,10 @@ while IFS= read -r line; do
                 send_error "$id" "file_replace requires a path"
                 continue
             }
+            if [[ "$AGENT_MODE" == "plan" ]]; then
+                send_result "$id" "PLAN MODE DENIED: file replacements are not allowed."
+                continue
+            fi
             [[ -n "$old_text" ]] || {
                 send_error "$id" "file_replace requires old_text"
                 continue
@@ -611,6 +684,13 @@ while IFS= read -r line; do
                 send_error "$id" "sys_exec requires a command"
                 continue
             }
+            if [[ "$AGENT_MODE" == "plan" ]]; then
+                read -r -a plan_argv <<<"$command"
+                if [[ ${#plan_argv[@]} -eq 0 ]] || ! plan_command_is_allowed "${plan_argv[0]}" "${plan_argv[@]:1}"; then
+                    send_result "$id" "PLAN MODE DENIED: only read-only commands are allowed."
+                    continue
+                fi
+            fi
             if ask_operator "running $command"; then
                 raw_output=""
                 if raw_output="$(execute_command "$command")"; then
@@ -623,6 +703,70 @@ while IFS= read -r line; do
             else
                 send_result "$id" "ACTION DENIED BY OPERATOR."
             fi
+            ;;
+
+        repo_map)
+            path="$(jq -r '.path // "."' <<<"$arguments")"
+            limit="$(jq -r '.limit // 300' <<<"$arguments")"
+            [[ "$limit" =~ ^[0-9]+$ ]] || limit=300
+            ((limit >= 1)) || limit=300
+            ((limit <= 1000)) || limit=1000
+            resolved="$(resolve_path "$path")"
+            if ! path_is_in_workspace "$resolved"; then
+                send_result "$id" "Error: path is outside the selected workspace: $path"
+                continue
+            fi
+            if [[ ! -d "$resolved" ]]; then
+                send_result "$id" "Error: directory not found: $path"
+                continue
+            fi
+
+            scope=""
+            if [[ "$resolved" == "$ROOT" ]]; then
+                scope="."
+            else
+                scope="${resolved#"$ROOT"/}"
+            fi
+
+            mapfile -d '' raw_files < <(
+                if git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+                    git -C "$ROOT" ls-files -z -- "$scope" 2>/dev/null
+                else
+                    find "$resolved" -type f -not -path '*/.git/*' -not -path '*/node_modules/*' -not -path '*/build/*' -not -path '*/dist/*' -print0
+                fi
+            )
+
+            map_output="Repository map: $path"$'\n'
+            count=0
+            while IFS= read -r -d '' file; do
+                [[ -n "$file" ]] || continue
+                if [[ "$file" == /* ]]; then
+                    rel="${file#"$ROOT"/}"
+                else
+                    rel="$file"
+                fi
+                [[ "$rel" != .git/* && "$rel" != */.git/* ]] || continue
+                [[ "$rel" != node_modules/* && "$rel" != */node_modules/* ]] || continue
+                [[ "$rel" != build/* && "$rel" != */build/* ]] || continue
+                [[ "$rel" != dist/* && "$rel" != */dist/* ]] || continue
+
+                absolute="$ROOT/$rel"
+                [[ -f "$absolute" ]] || continue
+                lines="$(wc -l <"$absolute" 2>/dev/null | tr -d '[:space:]')"
+                [[ "$lines" =~ ^[0-9]+$ ]] || lines=0
+                map_output+="- $rel ($lines lines)"$'\n'
+                ((count += 1))
+                if ((count >= limit)); then
+                    break
+                fi
+            done < <(printf '%s\0' "${raw_files[@]}" | sort -z)
+
+            if ((count == 0)); then
+                map_output+="(no repository files found)"$'\n'
+            elif ((count >= limit)); then
+                map_output+="(limited to $limit entries)"$'\n'
+            fi
+            send_result "$id" "$map_output"
             ;;
 
         spawn_subagent)
