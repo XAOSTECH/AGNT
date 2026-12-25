@@ -833,6 +833,14 @@ if [[ -n "$WORKSPACE" ]] && container_exists && ! workspace_mount_matches; then
     "$CONTAINER_RUNTIME" rm "$CONTAINER_NAME"
 fi
 
+if container_exists && container_running && ! container_is_on_network; then
+    echo "[agnt-host] container network changed: recreating container on $CONTAINER_NETWORK"
+    if container_running; then
+        "$CONTAINER_RUNTIME" stop "$CONTAINER_NAME"
+    fi
+    "$CONTAINER_RUNTIME" rm "$CONTAINER_NAME"
+fi
+
 if container_exists && ! port_binding_is_loopback_only; then
     echo "[agnt-host] inference port is not loopback-only: recreating container"
     if container_running; then

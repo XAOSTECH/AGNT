@@ -160,7 +160,7 @@ if [[ "$PRINT_MOUNTS" == "1" ]]; then
   "containerEnv": {
     "AGNT_DIR": "/opt/agnt",
     "AGNT_RUNTIME": "ollama",
-    "AGNT_API_URL": "http://host.containers.internal:11434/v1/chat/completions",
+    "AGNT_API_URL": "http://agnt-host:11434/v1/chat/completions",
     "AGNT_MODEL_NAME": "mistral",
     "AGNT_OLLAMA_MODEL": "mistral",
     "AGNT_VSCODE_APPROVAL_MODE": "allow"
@@ -193,7 +193,10 @@ EOF
 fi
 
 if [[ -z "$CHAT_URL" ]]; then
-    case "${AGNT_CONTAINER_RUNTIME:-}" in
+    if getent hosts agnt-host >/dev/null 2>&1; then
+        CHAT_URL="http://agnt-host:11434/v1/chat/completions"
+    else
+        case "${AGNT_CONTAINER_RUNTIME:-}" in
         docker)
             CHAT_URL="http://host.docker.internal:11434/v1/chat/completions"
             ;;
@@ -209,7 +212,8 @@ if [[ -z "$CHAT_URL" ]]; then
                 CHAT_URL="http://host.containers.internal:11434/v1/chat/completions"
             fi
             ;;
-    esac
+        esac
+    fi
 fi
 
 case "$APPROVAL_MODE" in

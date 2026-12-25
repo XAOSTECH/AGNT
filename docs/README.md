@@ -140,7 +140,7 @@ From a project devcontainer, reach Ollama and llama.cpp through:
 - llama.cpp: `http://host.containers.internal:9931/v1/chat/completions`
 - Ollama: `http://host.containers.internal:11434/v1/chat/completions`
 
-In runtimes that support container aliases or host-gateway routing, use `host.docker.internal` or `host.containers.internal`. Do not configure `agnt-host:11434` unless the project container is on the same user-defined container network and DNS resolves that name.
+When `agnt-host` is on the same user-defined container network, use `http://agnt-host:11434/v1/chat/completions`. In runtimes that do not provide shared DNS, use `host.docker.internal` or `host.containers.internal` only when those aliases forward the loopback host port.
 
 AGNT does not replace or attach to VS Code's Copilot model. It registers a custom chat-completions endpoint and workspace MCP server. Run setup inside the project devcontainer:
 
