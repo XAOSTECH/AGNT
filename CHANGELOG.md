@@ -48,6 +48,9 @@
 - container files + run dispatcher + gitignore + use 9931
 
 ### Fixed
+- remove unsupported fields from generated workspace MCP configuration
+- extend the official documentation allowlist for AGNT dependencies
+- add hallucination guardrails and bounded official-document fetch
 - log Ollama cache integrity and migrate legacy download caches
 - add workspace codebase search and read-only Git MCP tools
 - document profile-scoped chatLanguageModels and add a workspace snippet

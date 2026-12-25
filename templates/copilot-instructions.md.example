@@ -1,0 +1,13 @@
+# AGNT workspace instructions
+
+Use the AGNT MCP tools for repository evidence:
+
+- use `repo_map` and `codebase_search` for workspace and symbol discovery;
+- use `file_read` before file edits;
+- use `git_status`, `git_diff` and `git_log` for read-only repository context;
+- use `file_write`, `file_replace` and `file_append` for workspace edits;
+- use `official_doc_fetch` for bounded official documentation reads.
+
+Do not claim that `#codebase` or a skill ran unless the relevant tool returned evidence.
+Report file and line references only for paths that exist in the workspace.
+Before editing, inspect the target text and preserve unrelated content.

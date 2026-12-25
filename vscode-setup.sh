@@ -40,6 +40,7 @@ Options:
 
 The script writes:
   <workspace>/.mcp.json
+  <workspace>/.github/copilot-instructions.md
   <VS Code user directory>/chatLanguageModels.json
 
 It uses 127.0.0.1 on the host and host.containers.internal in a container.
@@ -251,6 +252,19 @@ if [[ -z "$CHAT_URL" ]]; then
     fi
 fi
 
+case "$CHAT_URL" in
+    http://* | https://*)
+        ;;
+    *)
+        echo "vscode-setup.sh: --chat-url must be an HTTP or HTTPS URL." >&2
+        exit 2
+        ;;
+esac
+if [[ "$CHAT_URL" == *$'\n'* || "$CHAT_URL" == *$'\r'* || "$CHAT_URL" == *[[:space:]]* ]]; then
+    echo "vscode-setup.sh: --chat-url must not contain whitespace." >&2
+    exit 2
+fi
+
 case "$APPROVAL_MODE" in
     ask | allow | deny)
         ;;
@@ -370,6 +384,7 @@ if [[ "$DRY_RUN" == "1" ]]; then
     echo "+ write MCP config"
     echo "+ merge Chat model provider"
     echo "+ enable Copilot harness BYOK settings"
+    echo "+ create Copilot workspace instructions if absent"
     exit 0
 fi
 
@@ -421,14 +436,6 @@ if [[ -f "$CHAT_MODELS_FILE" ]]; then
          | map(
              select(
                  .name != "AGNT Ollama"
-                 and (
-                     (.vendor != "customendpoint")
-                     or (.apiType != "messages")
-                     or (
-                         ((.name // "") != "")
-                         and ((.models // []) | all(.id != "" and .name != "" and .url != ""))
-                     )
-                 )
              )
          ) + $agnt[0]' \
         >"$CHAT_MODELS_FILE.tmp"
@@ -451,7 +458,6 @@ jq -n \
           type:"stdio",
           command:"/bin/bash",
           args:["--noprofile","--norc",$mcp_server],
-          cwd:$workspace,
           env:{
             AGNT_WORKSPACE:$workspace,
             AGNT_DIR:$mcp_agnt_dir,
@@ -461,8 +467,7 @@ jq -n \
             AGNT_API_URL:$api_url,
             AGNT_MODEL_NAME:$model,
             AGNT_OLLAMA_MODEL:$model
-          },
-          tools:["*"]
+          }
         }
       }
     }' >"$MCP_FILE.tmp"
@@ -470,6 +475,10 @@ jq -n \
 if [[ -f "$MCP_FILE" ]]; then
     if ! jq -e 'type == "object"' "$MCP_FILE" >/dev/null 2>&1; then
         echo "vscode-setup.sh: existing MCP config is not a JSON object." >&2
+        exit 1
+    fi
+    if ! jq -e '(.mcpServers // {}) | type == "object"' "$MCP_FILE" >/dev/null 2>&1; then
+        echo "vscode-setup.sh: existing MCP config has a non-object mcpServers value." >&2
         exit 1
     fi
     jq -n \
@@ -532,9 +541,36 @@ remove_setting() {
     fi
 }
 
+merge_copilot_instructions() {
+    local instructions_file="$1"
+    [[ -f "$instructions_file" ]] && {
+        echo "Copilot workspace instructions preserved: $instructions_file"
+        return 0
+    }
+
+    mkdir -p -- "$(dirname -- "$instructions_file")"
+    cat >"$instructions_file" <<'EOF'
+# AGNT workspace instructions
+
+Use the AGNT MCP tools for repository evidence:
+
+- use `repo_map` and `codebase_search` for workspace and symbol discovery;
+- use `file_read` before file edits;
+- use `git_status`, `git_diff` and `git_log` for read-only repository context;
+- use `file_write`, `file_replace` and `file_append` for workspace edits;
+- use `official_doc_fetch` for bounded official documentation reads.
+
+Do not claim that `#codebase` or a skill ran unless the relevant tool returned evidence.
+Report file and line references only for paths that exist in the workspace.
+Before editing, inspect the target text and preserve unrelated content.
+EOF
+    echo "Copilot workspace instructions created: $instructions_file"
+}
+
 WORKSPACE_SETTINGS="$WORKSPACE/.vscode/settings.json"
 merge_boolean_setting "$WORKSPACE_SETTINGS" "chat.agentHost.byokModels.enabled" "true"
 remove_setting "$WORKSPACE_SETTINGS" "chat.agentHost.byokModels.directEndpoints.enabled"
+merge_copilot_instructions "$WORKSPACE/.github/copilot-instructions.md"
 
 MACHINE_SETTINGS="${VSCODE_MACHINE_SETTINGS:-$HOME/.vscode-server/data/Machine/settings.json}"
 if [[ -d "$(dirname -- "$MACHINE_SETTINGS")" ]]; then

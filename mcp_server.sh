@@ -617,6 +617,7 @@ while IFS= read -r line; do
                             {name:"git_status",description:"Show read-only Git status for the selected workspace.",inputSchema:{type:"object",properties:{}}},
                             {name:"git_diff",description:"Show read-only Git diff output for the selected workspace.",inputSchema:{type:"object",properties:{staged:{type:"boolean"},path:{type:"string"}}}},
                             {name:"git_log",description:"Show recent read-only Git history for the selected workspace.",inputSchema:{type:"object",properties:{limit:{type:"integer"},path:{type:"string"}}}},
+                            {name:"official_doc_fetch",description:"Fetch a bounded excerpt from an allowlisted official documentation URL.",inputSchema:{type:"object",properties:{url:{type:"string"},max_bytes:{type:"integer"}},required:["url"]}},
                             {name:"list_checkpoints",description:"List session-local mutation checkpoints.",inputSchema:{type:"object",properties:{}}}
                         ]
                     }
@@ -640,6 +641,7 @@ while IFS= read -r line; do
                             {name:"git_status",description:"Show read-only Git status for the selected workspace.",inputSchema:{type:"object",properties:{}}},
                             {name:"git_diff",description:"Show read-only Git diff output for the selected workspace.",inputSchema:{type:"object",properties:{staged:{type:"boolean"},path:{type:"string"}}}},
                             {name:"git_log",description:"Show recent read-only Git history for the selected workspace.",inputSchema:{type:"object",properties:{limit:{type:"integer"},path:{type:"string"}}}},
+                            {name:"official_doc_fetch",description:"Fetch a bounded excerpt from an allowlisted official documentation URL.",inputSchema:{type:"object",properties:{url:{type:"string"},max_bytes:{type:"integer"}},required:["url"]}},
                             {name:"list_checkpoints",description:"List session-local mutation checkpoints.",inputSchema:{type:"object",properties:{}}},
                             {name:"restore_checkpoint",description:"Restore one session-local mutation checkpoint.",inputSchema:{type:"object",properties:{id:{type:"string"}},required:["id"]}},
                             {name:"spawn_subagent",description:"Spawn one bounded sub-agent for an independent subtask.",inputSchema:{type:"object",properties:{name:{type:"string"},task:{type:"string"}},required:["task"]}},
@@ -827,6 +829,66 @@ while IFS= read -r line; do
                 fi
             else
                 send_result "$id" "ACTION DENIED BY OPERATOR."
+            fi
+            ;;
+
+        official_doc_fetch)
+            url="$(jq -r '.url // empty' <<<"$arguments")"
+            max_bytes="$(jq -r '.max_bytes // 50000' <<<"$arguments")"
+            [[ -n "$url" ]] || {
+                send_error "$id" "official_doc_fetch requires a url"
+                continue
+            }
+            [[ "$max_bytes" =~ ^[0-9]+$ ]] || max_bytes=50000
+            ((max_bytes >= 1024)) || max_bytes=1024
+            ((max_bytes <= 100000)) || max_bytes=100000
+            if [[ "$url" == *$'\n'* || "$url" == *$'\r'* ]]; then
+                send_result "$id" "Error: URL must not contain a newline."
+                continue
+            fi
+            case "$url" in
+                https://code.visualstudio.com/* \
+                |https://learn.microsoft.com/* \
+                |https://docs.vllm.ai/* \
+                |https://github.com/microsoft/vscode/* \
+                |https://raw.githubusercontent.com/microsoft/vscode/* \
+                |https://github.com/vllm-project/vllm/* \
+                |https://raw.githubusercontent.com/vllm-project/vllm/* \
+                |https://github.com/ggml-org/llama.cpp/* \
+                |https://raw.githubusercontent.com/ggml-org/llama.cpp/* \
+                |https://github.com/ollama/ollama/* \
+                |https://raw.githubusercontent.com/ollama/ollama/* \
+                |https://github.com/modelcontextprotocol/* \
+                |https://raw.githubusercontent.com/modelcontextprotocol/* \
+                |https://github.com/XAOSTECH/AGNT/* \
+                |https://raw.githubusercontent.com/XAOSTECH/AGNT/* \
+                |https://modelcontextprotocol.io/* \
+                |https://docs.ollama.com/* \
+                |https://ollama.com/* \
+                |https://docs.docker.com/*)
+                    ;;
+                *)
+                    send_result "$id" "Error: URL host or path is not in the official documentation allowlist."
+                    continue
+                    ;;
+            esac
+            if ! command -v curl >/dev/null 2>&1; then
+                send_result "$id" "Error: curl is unavailable in the AGNT runner."
+                continue
+            fi
+
+            temporary="$(mktemp "${TMPDIR:-/tmp}/agnt-doc.XXXXXX")"
+            if timeout "${EXEC_TIMEOUT}s" curl --fail --silent --show-error \
+                --proto '=https' --proto-redir '=https' \
+                --max-time "$EXEC_TIMEOUT" -- "$url" >"$temporary" 2>&1; then
+                raw_output="$(head -c "$max_bytes" -- "$temporary")"
+                rm -f -- "$temporary"
+                send_result "$id" "Fetched official documentation: $url"$'\n'"$raw_output"
+            else
+                raw_output="$(head -c 4096 -- "$temporary")"
+                rm -f -- "$temporary"
+                [[ -n "$raw_output" ]] || raw_output="Official documentation request failed."
+                send_result "$id" "Official documentation fetch failed: $raw_output"
             fi
             ;;
 

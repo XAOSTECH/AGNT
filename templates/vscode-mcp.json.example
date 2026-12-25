@@ -17,9 +17,7 @@
         "AGNT_API_URL": "http://host.containers.internal:11434/v1/chat/completions",
         "AGNT_MODEL_NAME": "mistral",
         "AGNT_OLLAMA_MODEL": "mistral"
-      },
-      "cwd": "/workspaces/AGNT",
-      "tools": ["*"]
+      }
     }
   }
 }

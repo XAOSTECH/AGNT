@@ -373,9 +373,16 @@ Available tools:
 13. git_status: {\"tool\":\"git_status\",\"arguments\":{}}
 14. git_diff: {\"tool\":\"git_diff\",\"arguments\":{\"staged\":false,\"path\":\".\"}}
 15. git_log: {\"tool\":\"git_log\",\"arguments\":{\"limit\":10,\"path\":\".\"}}
+16. official_doc_fetch: {\"tool\":\"official_doc_fetch\",\"arguments\":{\"url\":\"https://code.visualstudio.com/docs/agent-customization/mcp-servers\",\"max_bytes\":50000}}
 
 Mandatory workflow:
 - Work continuously until the task is complete or blocked.
+- Never invent installed skills, files, line numbers, URLs or repository facts.
+- Verify workspace files with list_dir, file_read or codebase_search before citing them.
+- If external official documentation is needed, use official_doc_fetch with an exact URL.
+- Do not claim that a skill or file exists unless it was found by a workspace tool.
+- Do not claim an API, command or tool behavior from memory when an official source is available.
+- Do not use or invent cloud-provider credentials, host runtimes or package downloads.
 - Inspect files before editing them.
 - Use codebase_search and repo_map to discover relevant code before broad file reading.
 - Use git_status and git_diff to verify repository state and the impact of edits.
@@ -550,6 +557,21 @@ TOOLS="$(jq -nc '[
                     limit:{type:"integer",description:"Maximum commit entries."},
                     path:{type:"string",description:"Optional workspace-relative path."}
                 }
+            }
+        }
+    },
+    {
+        type:"function",
+        function:{
+            name:"official_doc_fetch",
+            description:"Fetch a bounded excerpt from an allowlisted official documentation URL.",
+            parameters:{
+                type:"object",
+                properties:{
+                    url:{type:"string",description:"Exact HTTPS URL on an allowlisted official documentation host."},
+                    max_bytes:{type:"integer",description:"Maximum response bytes, from 1024 to 100000."}
+                },
+                required:["url"]
             }
         }
     },
@@ -1092,7 +1114,7 @@ case "$COMPLEXITY" in
         MAX_ITERATIONS=1
         # Only reset the system prompt for sessions that have no prior conversation.
         if [[ "$AGENT_MODE" != "plan" ]] && [[ "$(jq 'length' <<<"$MESSAGES")" -le 1 ]]; then
-            SYSTEM_PROMPT="You are a helpful assistant. Reply directly in plain text without tool calls."
+            SYSTEM_PROMPT="You are a helpful assistant. Reply directly in plain text without tool calls. Never invent installed skills, files, line numbers, URLs or repository facts. Use only verified context, and say when information cannot be verified."
             MESSAGES="$(jq -c --arg sys "$SYSTEM_PROMPT" '
                 if length > 0 and .[0].role == "system" then .[0].content = $sys
                 else [{role:"system",content:$sys}] + .
@@ -1101,13 +1123,13 @@ case "$COMPLEXITY" in
         fi
         ;;
     moderate)
-        TOOLS="$(jq -c '[.[]|select(.function.name|IN("list_dir","file_read","sys_exec","codebase_search","git_status","git_diff","git_log"))]' <<<"$TOOLS")"
+        TOOLS="$(jq -c '[.[]|select(.function.name|IN("list_dir","file_read","sys_exec","codebase_search","git_status","git_diff","git_log","official_doc_fetch"))]' <<<"$TOOLS")"
         MAX_ITERATIONS=5
         ;;
 esac
 
 if [[ "$AGENT_MODE" == "plan" ]]; then
-    TOOLS="$(jq -c '[.[]|select(.function.name|IN("list_dir","file_read","repo_map","codebase_search","git_status","git_diff","git_log"))]' <<<"$TOOLS")"
+    TOOLS="$(jq -c '[.[]|select(.function.name|IN("list_dir","file_read","repo_map","codebase_search","git_status","git_diff","git_log","official_doc_fetch"))]' <<<"$TOOLS")"
     MAX_ITERATIONS=10
     if [[ "$RESULT_ONLY" == "0" ]]; then
         echo -e "\033[1;34m[mode: plan | read-only tools]\033[0m"

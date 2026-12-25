@@ -154,20 +154,26 @@ bash AGNT/vscode-setup.sh \
 The setup script writes:
 
 - `<workspace>/.mcp.json` for the workspace MCP server;
-- `~/.config/Code/User/chatLanguageModels.json` for the custom endpoint fallback.
+- `<workspace>/.github/copilot-instructions.md` for workspace tool routing;
+- `~/.config/Code/User/chatLanguageModels.json` for the custom endpoint fallback;
 - `<workspace>/.vscode/settings.json` enables Copilot harness BYOK models.
 
 `chatLanguageModels.json` is profile-scoped. VS Code 1.151.1 resolves it from the active profile's `languageModelsResource`; it does not watch `.vscode/chatLanguageModels.json` or another workspace-local drop-in file. The Agents window profile inherits the default profile's language-model resource.
 
 You may keep [chatLanguageModels.workspace-snippet.json.example](./templates/chatLanguageModels.workspace-snippet.json.example) in a project for documentation or copy operations, but VS Code will not load it automatically.
+Pass `--chat-models-file` with an exact profile `chatLanguageModels.json` path when the active VS Code profile is not the default profile.
 
 The chat model uses a dummy `apiKey: "ollama"` value because Ollama ignores authentication. It is not a secret.
 
 The model visibility toggle is owned by VS Code. Open **Chat: Manage Language Models**, find **AGNT Ollama mistral**, and enable its eye icon if hidden. AGNT does not write VS Code's internal `chatModelVisibility` storage key.
 
 No npm install, VS Code extension build or VSIX installation is required. `.mcp.json` supplies workspace tools and `chatLanguageModels.json` supplies the local chat model.
+The setup script preserves an existing `.github/copilot-instructions.md`; it only creates the reference instruction file when that file is absent.
 
 The custom endpoint model is registered with `vendor: "customendpoint"`, `apiType: "chat-completions"`, `toolCalling: true`, `contextWindow` and `maxOutputTokens`. VS Code 1.151.1 derives `maxInputTokens` as `contextWindow - maxOutputTokens`; model-level `apiType` is not required.
+VS Code's built-in `#codebase` tool belongs to the Copilot integration and is not a tool call supplied by a custom endpoint. AGNT supplies repository awareness through MCP tools such as `repo_map`, `codebase_search`, `git_status`, `git_diff`, `git_log`, `file_read` and file mutation tools. The workspace instruction file directs the model to verify repository facts with those tools.
+
+The workspace MCP file is limited to fields supported for root `.mcp.json`: local stdio entries use `type`, `command`, `args` and `env`. Tool availability comes from the MCP server's `tools/list` response; `cwd` and `tools:["*"]` are not supported in root `.mcp.json` and must not be added to new configurations.
 
 For a project that does not contain the AGNT checkout, set `AGNT_DIR` on the host and add the reusable mount fragment to that project devcontainer:
 
@@ -223,11 +229,21 @@ The smoke script also proves MCP file editing:
 - removes only the temporary proof file.
 
 It verifies codebase search and read-only Git status at the same time.
+It also verifies an allowlisted official-document fetch and rejects a non-allowlisted URL.
 
 Ready-to-copy references:
 
 - [MCP config](./templates/vscode-mcp.json.example)
 - [Chat model config](./templates/chatLanguageModels.json.example)
+- [Copilot workspace instructions](./templates/copilot-instructions.md.example)
+
+Official VS Code references:
+
+- [Add and use MCP servers](https://code.visualstudio.com/docs/agent-customization/mcp-servers)
+- [Choose and configure language models](https://code.visualstudio.com/docs/agent-customization/language-models)
+- [Add model providers and local models](https://code.visualstudio.com/docs/agent-customization/model-providers)
+- [Workspace MCP configuration source](https://github.com/microsoft/vscode/blob/main/src/vs/platform/mcp/common/mcpWorkspaceConfiguration.ts)
+- [Profile language-model resource source](https://github.com/microsoft/vscode/blob/main/src/vs/platform/userDataProfile/common/userDataProfile.ts)
 
 Use `--check` or `--dry-run` before changing a runner:
 
@@ -444,7 +460,7 @@ Run the agent from a project devcontainer that can reach `host.containers.intern
 
 The llama endpoint is the default. Set `AGNT_API_URL` explicitly to switch the endpoint, for example to `http://host.containers.internal:11434/v1/chat/completions` for Ollama.
 
-Host one-shot use:
+Container CLI use:
 
 ```bash
 ./agent.sh --workspace /path/to/project --session project "Implement the next task."
@@ -506,6 +522,7 @@ Sub-agent delegation is model-directed. The parent remains responsible for synth
 - uses VS Code-native approval when `AGNT_APPROVAL_MODE=allow` is set by the VS Code setup;
 - exposes read-only `plan` mode with `repo_map`, `list_dir` and `file_read`;
 - exposes `codebase_search`, `git_status`, `git_diff` and `git_log` for workspace and repository awareness;
+- exposes `official_doc_fetch` for bounded reads from allowlisted VS Code, Microsoft Learn, Ollama, Docker, vLLM, MCP and repository documentation hosts;
 - exposes mutation tools only in `act` mode;
 - creates session-local checkpoints before workspace writes;
 - denies shell execution when no interactive terminal is available;
@@ -556,6 +573,7 @@ Use Act mode for edits:
 ```
 
 Project instructions are loaded from `.agnt/rules.md`, `AGENT.md`, `.github/AGENT.md`, or `AGENTS.md`, up to 16 KiB per file. A lightweight `repo_map` tool supplies a tracked-file map for codebase context.
+Prompts and tool schemas require workspace evidence before a file or repository fact is reported. Official external facts must come from `official_doc_fetch` or an exact user-provided source; AGNT does not infer skill or file names from model memory.
 
 GPU passthrough is explicit:
 

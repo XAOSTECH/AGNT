@@ -149,12 +149,14 @@ trap 'rm -f -- "$PROOF_ABS"' EXIT
 MCP_OUTPUT="$(printf '%s\n' \
     '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-25","capabilities":{},"clientInfo":{"name":"vscode-smoke","version":"1"}}}' \
     '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
-    '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"file_read","arguments":{"path":"agent.sh"}}}' \
-    "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"codebase_search\",\"arguments\":{\"query\":\"codebase_search\",\"path\":\"AGNT\",\"limit\":20}}}" \
+    '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"file_read","arguments":{"path":".mcp.json"}}}' \
+    "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"codebase_search\",\"arguments\":{\"query\":\"mcpServers\",\"path\":\".\",\"glob\":\"*.json\",\"limit\":20}}}" \
     '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"git_status","arguments":{}}}' \
     "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"file_write\",\"arguments\":{\"path\":\"$PROOF_REL\",\"content\":\"proof-v1\"}}}" \
     "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"file_replace\",\"arguments\":{\"path\":\"$PROOF_REL\",\"old_text\":\"proof-v1\",\"new_text\":\"proof-v2\"}}}" \
     "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"file_read\",\"arguments\":{\"path\":\"$PROOF_REL\"}}}" \
+    '{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"official_doc_fetch","arguments":{"url":"https://code.visualstudio.com/docs/agent-customization/mcp-servers","max_bytes":2048}}}' \
+    '{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"official_doc_fetch","arguments":{"url":"https://example.com/not-official","max_bytes":2048}}}' \
     | AGNT_WORKSPACE="$WORKSPACE" \
         AGNT_AGENT_MODE=act \
         AGNT_APPROVAL_MODE=allow \
@@ -173,7 +175,8 @@ if ! jq -e \
         and any(.result.tools[]?; .name == "codebase_search")
         and any(.result.tools[]?; .name == "git_status")
         and any(.result.tools[]?; .name == "file_write")
-        and any(.result.tools[]?; .name == "file_replace")' \
+        and any(.result.tools[]?; .name == "file_replace")
+        and any(.result.tools[]?; .name == "official_doc_fetch")' \
     >/dev/null 2>&1 \
     <<<"$(printf '%s\n' "$MCP_OUTPUT" | jq -c 'select(.id == 2)' 2>/dev/null)"; then
     echo "Smoke check failed: MCP tool list is incomplete." >&2
@@ -189,7 +192,7 @@ if ! jq -e \
 fi
 echo "PASS: MCP initialize, tool list and workspace read"
 
-if ! jq -e '.id == 4 and (.result.content[0].text | contains("codebase_search"))' >/dev/null 2>&1 \
+if ! jq -e '.id == 4 and (.result.content[0].text | contains("mcpServers"))' >/dev/null 2>&1 \
     <<<"$(printf '%s\n' "$MCP_OUTPUT" | jq -c 'select(.id == 4)' 2>/dev/null)"; then
     echo "Smoke check failed: MCP codebase search failed." >&2
     exit 1
@@ -219,7 +222,21 @@ if ! jq -e '.id == 8 and (.result.content[0].text == "proof-v2")' >/dev/null 2>&
     exit 1
 fi
 
+if ! jq -e '.id == 9 and (.result.content[0].text | startswith("Fetched official documentation:"))' >/dev/null 2>&1 \
+    <<<"$(printf '%s\n' "$MCP_OUTPUT" | jq -c 'select(.id == 9)' 2>/dev/null)"; then
+    echo "Smoke check failed: official documentation fetch failed." >&2
+    exit 1
+fi
+
+if ! jq -e '.id == 10 and (.result.content[0].text | contains("not in the official documentation allowlist"))' >/dev/null 2>&1 \
+    <<<"$(printf '%s\n' "$MCP_OUTPUT" | jq -c 'select(.id == 10)' 2>/dev/null)"; then
+    echo "Smoke check failed: official documentation allowlist rejection failed." >&2
+    exit 1
+fi
+
 echo "PASS: MCP codebase search"
 echo "PASS: MCP Git status"
 echo "PASS: MCP file create, replace and read"
+echo "PASS: MCP official documentation fetch"
+echo "PASS: MCP official documentation allowlist"
 echo "PASS: AGNT VS Code container smoke check"
