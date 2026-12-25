@@ -122,6 +122,7 @@
 - add explicit NVIDIA and AMD GPU passthrough profiles
 
 ### Fixed
+- log Ollama cache integrity and migrate legacy download caches
 - route llama.cpp and Ollama launchers through agnt-host
 - translate loopback endpoints for project devcontainers
 - harden MCP protocol and workspace path boundaries

@@ -8,12 +8,32 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 AGNT_DIR="${AGNT_DIR:-$SCRIPT_DIR}"
+USER_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/agnt/config.env"
+REPO_CONFIG="$AGNT_DIR/config.env"
+LEGACY_OLLAMA_DOWNLOAD_DIR="${AGNT_LEGACY_OLLAMA_DOWNLOAD_DIR:-${AGNT_OLLAMA_DOWNLOAD_DIR:-}}"
+
+if [[ -f "$USER_CONFIG" ]]; then
+    # shellcheck disable=SC1090
+    source "$USER_CONFIG"
+    if [[ -z "$LEGACY_OLLAMA_DOWNLOAD_DIR" ]]; then
+        LEGACY_OLLAMA_DOWNLOAD_DIR="${AGNT_OLLAMA_DOWNLOAD_DIR:-}"
+    fi
+fi
+AGNT_DIR="$SCRIPT_DIR"
+REPO_CONFIG="$AGNT_DIR/config.env"
+if [[ -f "$REPO_CONFIG" ]]; then
+    # shellcheck disable=SC1090
+    source "$REPO_CONFIG"
+fi
+AGNT_DIR="$SCRIPT_DIR"
+
 MODELS_DIR="${AGNT_MODELS_DIR:-$AGNT_DIR/models}"
 CACHE_DIR="${AGNT_CACHE_DIR:-$AGNT_DIR/cache}"
 SESSIONS_DIR="${AGNT_SESSIONS_DIR:-$AGNT_DIR/sessions}"
 OLLAMA_MODELS_DIR="${AGNT_OLLAMA_MODELS_DIR:-$AGNT_DIR/models/ollama}"
 OLLAMA_CACHE_DIR="${AGNT_OLLAMA_CACHE_DIR:-$CACHE_DIR/ollama}"
-OLLAMA_DOWNLOAD_DIR="${AGNT_OLLAMA_DOWNLOAD_DIR:-$CACHE_DIR/downloads/ollama}"
+CANONICAL_OLLAMA_DOWNLOAD_DIR="$CACHE_DIR/downloads/ollama"
+OLLAMA_DOWNLOAD_DIR="$CANONICAL_OLLAMA_DOWNLOAD_DIR"
 APT_CACHE_DIR="${AGNT_APT_CACHE_DIR:-$CACHE_DIR/apt}"
 APT_ARCHIVES_DIR="${AGNT_APT_ARCHIVES_DIR:-$APT_CACHE_DIR/archives}"
 APT_LISTS_DIR="${AGNT_APT_LISTS_DIR:-$APT_CACHE_DIR/lists}"
@@ -334,6 +354,52 @@ image_exists() {
     fi
 }
 
+migrate_legacy_ollama_download_cache() {
+    [[ -n "$LEGACY_OLLAMA_DOWNLOAD_DIR" ]] || return 0
+    [[ "$LEGACY_OLLAMA_DOWNLOAD_DIR" != "$CANONICAL_OLLAMA_DOWNLOAD_DIR" ]] || return 0
+    [[ -d "$LEGACY_OLLAMA_DOWNLOAD_DIR" ]] || return 0
+
+    echo "[agnt-host] migrating Ollama download cache"
+    echo "[agnt-host] legacy cache: $LEGACY_OLLAMA_DOWNLOAD_DIR"
+    echo "[agnt-host] canonical cache: $CANONICAL_OLLAMA_DOWNLOAD_DIR"
+    mkdir -p -- "$CANONICAL_OLLAMA_DOWNLOAD_DIR"
+
+    local source
+    local destination
+    local base
+    local migrated=0
+    for source in \
+        "$LEGACY_OLLAMA_DOWNLOAD_DIR"/*.tar.zst \
+        "$LEGACY_OLLAMA_DOWNLOAD_DIR"/*.tar.zst.part \
+        "$LEGACY_OLLAMA_DOWNLOAD_DIR"/*.tar.zst.sha256 \
+        "$LEGACY_OLLAMA_DOWNLOAD_DIR"/*.tar.zst.url; do
+        [[ -f "$source" ]] || continue
+        base="$(basename -- "$source")"
+        destination="$CANONICAL_OLLAMA_DOWNLOAD_DIR/$base"
+        if [[ -f "$destination" ]] && [[ "$base" == *.tar.zst ]]; then
+            local source_sha
+            local destination_sha
+            source_sha="$(sha256sum "$source" 2>/dev/null | awk '{print $1}')"
+            destination_sha="$(sha256sum "$destination" 2>/dev/null | awk '{print $1}')"
+            if [[ -n "$source_sha" && "$source_sha" == "$destination_sha" ]]; then
+                echo "[agnt-host] cache file already matches: $base sha256=$source_sha"
+                continue
+            fi
+        fi
+        if [[ ! -f "$destination" ]] || [[ "$source" -nt "$destination" ]]; then
+            cp -p -- "$source" "$destination"
+            echo "[agnt-host] migrated cache file: $base"
+            ((migrated += 1))
+        fi
+    done
+
+    if ((migrated == 0)); then
+        echo "[agnt-host] legacy cache migration complete: no newer or missing files"
+    else
+        echo "[agnt-host] legacy cache migration complete: $migrated file(s) copied"
+    fi
+}
+
 workspace_mount_matches() {
     [[ -n "$WORKSPACE" ]] || return 0
     [[ -d "$WORKSPACE" ]] || return 1
@@ -447,7 +513,7 @@ install_cached_ollama_runtime() {
 
     local archive="/opt/agnt/cache/downloads/ollama/$archive_name.tar.zst"
     local archive_part="${archive}.part"
-    local archive_sha="${archive}.sha256"
+    local archive_sha_file="${archive}.sha256"
     local archive_url_file="${archive}.url"
 
     prepare_container_ollama_dependencies
@@ -456,18 +522,86 @@ install_cached_ollama_runtime() {
         bash --noprofile --norc -c 'mkdir -p /opt/agnt/cache/downloads/ollama'
 
     local archive_ready=0
-    if "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" test -s "$archive" >/dev/null 2>&1 \
-        && "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" zstd -t -q "$archive" >/dev/null 2>&1; then
-        archive_ready=1
-        echo "[agnt-host] cached Ollama archive ready: $archive"
+    local download_performed=0
+    local archive_size=0
+    local archive_sha_actual=""
+    local expected_sha=""
+    local cached_url=""
+
+    if "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" test -s "$archive" >/dev/null 2>&1; then
+        archive_size="$("$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" stat -c '%s' "$archive" 2>/dev/null || printf '0')"
+        archive_sha_actual="$("$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" sha256sum "$archive" 2>/dev/null | awk '{print $1}')"
+        echo "[agnt-host] cached Ollama archive found: $archive"
+        echo "[agnt-host] cached archive size: ${archive_size} bytes"
+        echo "[agnt-host] cached archive sha256: ${archive_sha_actual:-unavailable}"
+
+        if "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" zstd -t -q "$archive" >/dev/null 2>&1; then
+            echo "[agnt-host] cached archive zstd check: valid"
+        else
+            echo "[agnt-host] cached archive zstd check: invalid"
+        fi
+
+        if "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" test -s "$archive_sha_file" >/dev/null 2>&1; then
+            expected_sha="$("$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" awk '{print $1}' "$archive_sha_file" 2>/dev/null)"
+            echo "[agnt-host] cached archive SHA sidecar: $expected_sha"
+        elif [[ -n "$archive_sha_actual" ]]; then
+            "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" \
+                bash --noprofile --norc -c "cd / && sha256sum '$archive' > '$archive_sha_file'"
+            expected_sha="$archive_sha_actual"
+            echo "[agnt-host] cached archive SHA sidecar created: $archive_sha_file"
+            echo "[agnt-host] cached archive SHA value: $expected_sha"
+        fi
+
+        if "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" test -s "$archive_url_file" >/dev/null 2>&1; then
+            cached_url="$("$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" cat "$archive_url_file" 2>/dev/null)"
+            echo "[agnt-host] cached archive URL sidecar: $cached_url"
+        else
+            echo "[agnt-host] cached archive URL sidecar: absent"
+        fi
+
+        if "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" zstd -t -q "$archive" >/dev/null 2>&1 \
+            && [[ -n "$archive_sha_actual" && "$expected_sha" == "$archive_sha_actual" ]] \
+            && [[ -z "$cached_url" || "$cached_url" == "$download_url" ]]; then
+            archive_ready=1
+            echo "[agnt-host] cache decision: reuse archive"
+        else
+            if "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" zstd -t -q "$archive" >/dev/null 2>&1; then
+                :
+            else
+                echo "[agnt-host] cache decision reason: zstd validation failed"
+            fi
+            if [[ -n "$expected_sha" && "$expected_sha" != "$archive_sha_actual" ]]; then
+                echo "[agnt-host] cache decision reason: SHA mismatch (sidecar=$expected_sha actual=$archive_sha_actual)"
+            fi
+            if [[ -n "$cached_url" && "$cached_url" != "$download_url" ]]; then
+                echo "[agnt-host] cache decision reason: download URL changed (sidecar=$cached_url requested=$download_url)"
+            fi
+            echo "[agnt-host] cache decision: replace archive"
+        fi
     elif "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" test -s "$archive_part" >/dev/null 2>&1 \
         && "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" zstd -t -q "$archive_part" >/dev/null 2>&1; then
         "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" mv "$archive_part" "$archive"
         archive_ready=1
         echo "[agnt-host] recovered complete Ollama archive: $archive"
+    else
+        echo "[agnt-host] cached Ollama archive absent: $archive"
     fi
 
     if [[ "$archive_ready" == "0" ]]; then
+        if "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" test -e "$archive_part" >/dev/null 2>&1; then
+            echo "[agnt-host] removing invalid partial archive: $archive_part"
+            "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" rm -f "$archive_part"
+        fi
+        if "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" test -e "$archive" >/dev/null 2>&1; then
+            echo "[agnt-host] removing invalid cached archive: $archive"
+            "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" rm -f "$archive"
+        fi
+        if "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" test -e "$archive_sha_file" >/dev/null 2>&1; then
+            "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" rm -f "$archive_sha_file"
+        fi
+        if "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" test -e "$archive_url_file" >/dev/null 2>&1; then
+            "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" rm -f "$archive_url_file"
+        fi
         echo "[agnt-host] downloading Ollama runtime archive"
         echo "[agnt-host] URL: $download_url"
         if ! "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" \
@@ -478,20 +612,38 @@ install_cached_ollama_runtime() {
             echo "[agnt-host] Ollama runtime archive download or verification failed" >&2
             return 1
         fi
+        download_performed=1
         echo "[agnt-host] Ollama runtime archive cached: $archive"
     fi
 
-    if ! "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" test -s "$archive_sha" >/dev/null 2>&1; then
+    if ! "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" test -s "$archive_sha_file" >/dev/null 2>&1; then
         "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" \
             bash --noprofile --norc -c \
-            "cd / && sha256sum '$archive' > '$archive_sha'"
+            "cd / && sha256sum '$archive' > '$archive_sha_file'"
     fi
     printf '%s\n' "$download_url" | "$CONTAINER_RUNTIME" exec -i -u root "$CONTAINER_NAME" \
         tee "$archive_url_file" >/dev/null
 
+    archive_size="$("$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" stat -c '%s' "$archive" 2>/dev/null || printf '0')"
+    archive_sha_actual="$("$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" sha256sum "$archive" 2>/dev/null | awk '{print $1}')"
+    if "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" zstd -t -q "$archive" >/dev/null 2>&1; then
+        echo "[agnt-host] final archive zstd check: valid"
+    else
+        echo "[agnt-host] final archive zstd check: invalid" >&2
+        return 1
+    fi
+    if [[ "$download_performed" == "1" ]]; then
+        echo "[agnt-host] download complete"
+    else
+        echo "[agnt-host] cache reuse complete"
+    fi
+    echo "[agnt-host] final archive size: ${archive_size} bytes"
+    echo "[agnt-host] final archive sha256: ${archive_sha_actual:-unavailable}"
+    echo "[agnt-host] final archive URL: $download_url"
+
     "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" \
         bash --noprofile --norc -c \
-        "sha256sum -c '$archive_sha' >/dev/null"
+        "sha256sum -c '$archive_sha_file' >/dev/null"
 
     if "$CONTAINER_RUNTIME" exec "$CONTAINER_NAME" test -x /usr/local/bin/ollama >/dev/null 2>&1; then
         echo "[agnt-host] Ollama runtime already installed; reuse cached archive"
@@ -802,6 +954,8 @@ if [[ "$RUNTIME" == "llama" ]] && [[ ! -d "$AGNT_DIR/llama.cpp/.git" ]]; then
     echo "  git clone https://github.com/ggml-org/llama.cpp $AGNT_DIR/llama.cpp" >&2
     exit 1
 fi
+
+migrate_legacy_ollama_download_cache
 
 mkdir -p -- \
     "$MODELS_DIR" \

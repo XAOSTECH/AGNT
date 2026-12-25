@@ -366,6 +366,16 @@ Model cache state is mounted at `AGNT_MODELS_DIR/ollama` and appears inside the 
 
 The Ollama runtime archive is cached at `AGNT/cache/downloads/ollama/`. Apt package downloads are cached at `AGNT/cache/apt/`. Recreating `agnt-host` extracts the cached runtime archive without retaining an extracted runtime tree.
 
+The runner reports the Ollama cache decision explicitly:
+
+- cached archive path, size and SHA-256;
+- zstd integrity result;
+- SHA and download URL sidecar values;
+- whether the archive was reused, recovered or downloaded;
+- final archive size, SHA-256 and URL.
+
+If a legacy cache exists outside `AGNT/cache/downloads/ollama/`, setup copies matching or newer archive and sidecar files into the canonical cache before starting `agnt-host`. It does not delete the legacy cache.
+
 
 Select Ollama from the agent with:
 
