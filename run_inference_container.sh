@@ -491,6 +491,19 @@ ollama_model_present() {
         "$OLLAMA_CONTAINER_BIN" show "$model" >/dev/null 2>&1
 }
 
+ollama_model_supports_tools() {
+    local model="$1"
+    local show_body
+    show_body="$(
+        "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" \
+            curl -fsS --max-time 5 \
+            -H "Content-Type: application/json" \
+            --data-binary "$(jq -nc --arg model "$model" '{model:$model}')" \
+            http://127.0.0.1:11434/api/show 2>/dev/null
+    )" || return 2
+    jq -e '.capabilities | index("tools")' >/dev/null 2>&1 <<<"$show_body"
+}
+
 install_cached_ollama_runtime() {
     local arch
     arch="$(ollama_arch)" || {
@@ -855,6 +868,17 @@ if [[ "$CHECK_ONLY" == "1" ]]; then
             else
                 echo "GPU profile: mismatch" >&2
                 exit 1
+            fi
+            if [[ "$RUNTIME" == "ollama" && -n "$MODEL" ]]; then
+                if ollama_model_supports_tools "$MODEL"; then
+                    echo "Ollama model tool calling: advertised ($MODEL)"
+                else
+                    echo "Ollama model tool calling: not advertised or unavailable ($MODEL)" >&2
+                    if [[ "${AGNT_ALLOW_UNSUPPORTED_TOOLS:-0}" != "1" ]]; then
+                        exit 1
+                    fi
+                    echo "Unsupported-tools override enabled: continuing."
+                fi
             fi
         else
             echo "Container: exists but is not running"
@@ -1292,6 +1316,24 @@ elif [[ "$RUNTIME" == "ollama" ]]; then
                 exit 1
             fi
             echo "[agnt-host] Ollama model verified: $MODEL"
+        fi
+    fi
+
+    if [[ -n "$MODEL" ]]; then
+        if ollama_model_supports_tools "$MODEL"; then
+            echo "[agnt-host] Ollama model tool calling: advertised: $MODEL"
+        else
+            capability_status=$?
+            if [[ "$capability_status" == "1" ]]; then
+                echo "[agnt-host] Ollama model tool calling: not advertised: $MODEL" >&2
+            else
+                echo "[agnt-host] Ollama model tool capability check unavailable: $MODEL" >&2
+            fi
+            echo "[agnt-host] use an Ollama model whose capabilities include tools" >&2
+            if [[ "${AGNT_ALLOW_UNSUPPORTED_TOOLS:-0}" != "1" ]]; then
+                exit 1
+            fi
+            echo "[agnt-host] unsupported-tools override enabled: continuing"
         fi
     fi
 fi

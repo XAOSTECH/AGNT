@@ -23,6 +23,7 @@
     "AGNT_MODEL_NAME": "mistral",
     "AGNT_OLLAMA_MODEL": "mistral",
     "AGNT_VSCODE_APPROVAL_MODE": "allow",
+    "AGNT_ALLOW_UNSUPPORTED_TOOLS": "0",
     "AGNT_MCP_ALLOW_EXEC": "0"
   },
   "customizations": {

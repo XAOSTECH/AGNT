@@ -151,6 +151,10 @@ bash AGNT/vscode-setup.sh \
     --model mistral
 ```
 
+For a VS Code agent, the selected Ollama model must advertise the `tools` capability through `/api/show`. Setup rejects an Ollama model that does not advertise tool support; pass `--allow-unsupported-tools` only for a chat-only endpoint.
+
+Verified tool-capable Ollama examples include `mistral`, `llama3.2`, `qwen2.5-coder`, `qwen3` and `qwen3.5:4b`. The `/api/show` result is authoritative for the exact model tag in use; model documentation alone is not enough.
+
 The setup script writes:
 
 - `<workspace>/.mcp.json` for the workspace MCP server;
@@ -222,6 +226,7 @@ bash AGNT/vscode-smoke.sh \
 ```
 
 The smoke script verifies the endpoint, model, MCP initialization, tool list and workspace file read. It does not start, pull or install anything.
+It also verifies Ollama `/api/show` tool capability and sends a required-function request through `/v1/chat/completions`, so the selected chat endpoint proves that it can negotiate a tool call.
 
 The smoke script also proves MCP file editing:
 

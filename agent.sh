@@ -39,7 +39,8 @@ if [[ -n "$EXPLICIT_AGNT_RUNTIME" ]]; then
 fi
 
 LOCAL_LLM_API="${AGNT_API_URL:-${LLAMA_API_URL:-http://127.0.0.1:9931/v1/chat/completions}}"
-if [[ -f /.dockerenv || -f /run/.containerenv || "${AGNT_RUNNING_IN_CONTAINER:-0}" == "1" ]]; then
+if [[ "${AGNT_RUNNING_IN_CONTAINER:-0}" != "1" ]] \
+    && [[ -f /.dockerenv || -f /run/.containerenv ]]; then
     LOCAL_LLM_API="${LOCAL_LLM_API/127.0.0.1/host.containers.internal}"
     LOCAL_LLM_API="${LOCAL_LLM_API/localhost/host.containers.internal}"
 fi
@@ -326,6 +327,25 @@ case "$AGENT_MODE" in
         exit 2
         ;;
 esac
+
+if [[ "${AGNT_RUNTIME:-}" == "ollama" && -n "$MODEL_NAME" ]]; then
+    if command -v curl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+        SHOW_URL="${LOCAL_LLM_API%/v1/chat/completions}/api/show"
+        if SHOW_BODY="$(curl -fsS --max-time 10 \
+            -H "Content-Type: application/json" \
+            --data-binary "$(jq -nc --arg model "$MODEL_NAME" '{model:$model}')" \
+            "$SHOW_URL" 2>/dev/null)" \
+            && jq -e '.capabilities | index("tools")' >/dev/null 2>&1 <<<"$SHOW_BODY"; then
+            [[ "$RESULT_ONLY" == "0" ]] && echo -e "\033[1;32m[Tool support]\033[0m Ollama advertises tools for $MODEL_NAME"
+        elif [[ -n "${AGNT_ALLOW_UNSUPPORTED_TOOLS:-0}" && "${AGNT_ALLOW_UNSUPPORTED_TOOLS:-0}" == "1" ]]; then
+            [[ "$RESULT_ONLY" == "0" ]] && echo -e "\033[1;33m[Tool support]\033[0m unsupported-tools override enabled"
+        else
+            echo "agent.sh: Ollama model $MODEL_NAME does not advertise tool calling or metadata is unavailable." >&2
+            echo "Choose a model with tools, or set AGNT_ALLOW_UNSUPPORTED_TOOLS=1 only for chat-only use." >&2
+            exit 1
+        fi
+    fi
+fi
 
 if [[ -n "$PARENT_SESSION_DIR" ]]; then
     SESSION_DIR="$PARENT_SESSION_DIR/subagents/$SESSION_ID"

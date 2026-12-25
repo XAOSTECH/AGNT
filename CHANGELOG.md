@@ -49,6 +49,10 @@
 - container files + run dispatcher + gitignore + use 9931
 
 ### Fixed
+- reject Ollama models that do not advertise tool calling for VS Code agent setup
+- prove Chat Completions tool negotiation in the VS Code smoke check
+- preserve loopback Ollama endpoints while an agent is re-executed inside agnt-host
+- verify Ollama model tool capability in runner and installer checks
 - expose built-in edit tools and AGNT MCP tools through a workspace agent
 - preflight custom-agent and Ollama tool-calling configuration
 - remove unsupported fields from generated workspace MCP configuration

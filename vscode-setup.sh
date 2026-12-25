@@ -32,6 +32,7 @@ Options:
   --chat-models-file PATH
   --chat-model-name NAME
   --approval-mode ask|allow|deny
+  --allow-unsupported-tools
   --print-mounts
   --print-chat-model
   --check
@@ -46,6 +47,8 @@ The script writes:
 
 It uses 127.0.0.1 on the host and host.containers.internal in a container.
 The Ollama API key field is a non-secret dummy value because Ollama ignores auth.
+For Ollama models, setup rejects models whose /api/show metadata does not advertise tools.
+Use --allow-unsupported-tools only for a chat-only endpoint.
 EOF
 }
 
@@ -56,6 +59,7 @@ CHAT_MODEL_NAME="${AGNT_CHAT_MODEL_NAME:-AGNT Ollama $MODEL}"
 CHAT_MODELS_FILE="${AGNT_CHAT_MODELS_FILE:-}"
 CHAT_URL="${AGNT_CHAT_URL:-}"
 APPROVAL_MODE="${AGNT_VSCODE_APPROVAL_MODE:-allow}"
+ALLOW_UNSUPPORTED_TOOLS="${AGNT_ALLOW_UNSUPPORTED_TOOLS:-0}"
 CHECK_ONLY=0
 PRINT_MOUNTS=0
 PRINT_CHAT_MODEL=0
@@ -123,6 +127,10 @@ while [[ $# -gt 0 ]]; do
             APPROVAL_MODE="$2"
             shift 2
             ;;
+        --allow-unsupported-tools)
+            ALLOW_UNSUPPORTED_TOOLS=1
+            shift
+            ;;
         --check)
             CHECK_ONLY=1
             shift
@@ -171,7 +179,8 @@ if [[ "$PRINT_MOUNTS" == "1" ]]; then
     "AGNT_API_URL": "http://agnt-host:11434/v1/chat/completions",
     "AGNT_MODEL_NAME": "mistral",
     "AGNT_OLLAMA_MODEL": "mistral",
-    "AGNT_VSCODE_APPROVAL_MODE": "allow"
+    "AGNT_VSCODE_APPROVAL_MODE": "allow",
+    "AGNT_ALLOW_UNSUPPORTED_TOOLS": "0"
   },
   "customizations": {
     "vscode": {
@@ -308,6 +317,74 @@ echo "MCP server: $MCP_SERVER"
 echo "MCP approval: $APPROVAL_MODE"
 echo "MCP shell execution: disabled by default"
 
+derive_native_ollama_urls() {
+    case "$CHAT_URL" in
+        */v1/chat/completions)
+            TAGS_URL="${CHAT_URL%/v1/chat/completions}/api/tags"
+            SHOW_URL="${CHAT_URL%/v1/chat/completions}/api/show"
+            ;;
+        */api/chat)
+            TAGS_URL="${CHAT_URL%/api/chat}/api/tags"
+            SHOW_URL="${CHAT_URL%/api/chat}/api/show"
+            ;;
+        *)
+            TAGS_URL="${CHAT_URL%/}/api/tags"
+            SHOW_URL="${CHAT_URL%/}/api/show"
+            ;;
+    esac
+}
+
+probe_ollama_tool_support() {
+    command -v curl >/dev/null 2>&1 || return 2
+    command -v jq >/dev/null 2>&1 || return 2
+    derive_native_ollama_urls
+
+    local tags_body
+    tags_body="$(curl -fsS --max-time 10 "$TAGS_URL" 2>/dev/null)" || return 2
+    if ! jq -e --arg model "$MODEL" '
+        any(.models[]?;
+            (.name == $model)
+            or (.name | startswith($model + ":")))
+    ' >/dev/null 2>&1 <<<"$tags_body"; then
+        return 3
+    fi
+
+    local show_body
+    show_body="$(curl -fsS --max-time 10 \
+        -H "Content-Type: application/json" \
+        --data-binary "$(jq -nc --arg model "$MODEL" '{model:$model}')" \
+        "$SHOW_URL" 2>/dev/null)" || return 2
+
+    if jq -e '.capabilities | index("tools")' >/dev/null 2>&1 <<<"$show_body"; then
+        return 0
+    fi
+    return 1
+}
+
+if probe_ollama_tool_support; then
+    echo "Tool calling: advertised for $MODEL"
+else
+    probe_status=$?
+    if [[ "$probe_status" == "3" ]]; then
+        echo "Ollama model is not present: $MODEL" >&2
+        if [[ "$ALLOW_UNSUPPORTED_TOOLS" == "0" ]]; then
+            echo "Pull the model first, then rerun setup." >&2
+            exit 1
+        fi
+        echo "Unsupported-tools override enabled: continuing." >&2
+    elif [[ "$probe_status" == "1" ]]; then
+        echo "Tool calling: not advertised by model metadata ($MODEL)" >&2
+        echo "A VS Code agent edit cannot be considered reliable with this model." >&2
+        if [[ "$ALLOW_UNSUPPORTED_TOOLS" == "0" ]]; then
+            echo "Use a model whose capabilities include tools, or pass --allow-unsupported-tools." >&2
+            exit 1
+        fi
+        echo "Unsupported-tools override enabled: continuing." >&2
+    else
+        echo "Tool calling capability check skipped: Ollama model metadata unavailable."
+    fi
+fi
+
 if [[ "$CHECK_ONLY" == "1" ]]; then
     if ! command -v jq >/dev/null 2>&1; then
         echo "vscode-setup.sh: jq is required for preflight checks." >&2
@@ -361,52 +438,6 @@ if [[ "$CHECK_ONLY" == "1" ]]; then
         || ! grep -Fq "'edit'" "$WORKSPACE_AGENT"; then
         echo "vscode-setup.sh: AGNT workspace agent is missing edit or agnt/* tools." >&2
         exit 1
-    fi
-
-    TAGS_URL=""
-    case "$CHAT_URL" in
-        */v1/chat/completions)
-            TAGS_URL="${CHAT_URL%/v1/chat/completions}/api/tags"
-            SHOW_URL="${CHAT_URL%/v1/chat/completions}/api/show"
-            ;;
-        */api/chat)
-            TAGS_URL="${CHAT_URL%/api/chat}/api/tags"
-            SHOW_URL="${CHAT_URL%/api/chat}/api/show"
-            ;;
-        *)
-            TAGS_URL="${CHAT_URL%/}/api/tags"
-            SHOW_URL="${CHAT_URL%/}/api/show"
-            ;;
-    esac
-
-    if command -v curl >/dev/null 2>&1; then
-        if TAGS_BODY="$(curl -fsS --max-time 10 "$TAGS_URL" 2>/dev/null)" \
-            && jq -e --arg model "$MODEL" '
-                any(.models[]?;
-                    (.name == $model)
-                    or (.name | startswith($model + ":")))
-            ' >/dev/null 2>&1 <<<"$TAGS_BODY"; then
-            echo "Endpoint: reachable"
-            echo "Model: present ($MODEL)"
-            if SHOW_BODY="$(curl -fsS --max-time 10 \
-                -H "Content-Type: application/json" \
-                --data-binary "$(jq -nc --arg model "$MODEL" '{model:$model}')" \
-                "$SHOW_URL" 2>/dev/null)"; then
-                if jq -e '.capabilities | index("tools")' >/dev/null 2>&1 <<<"$SHOW_BODY"; then
-                    echo "Tool calling: advertised"
-                else
-                    echo "Tool calling: not advertised by model metadata ($MODEL)" >&2
-                    echo "Use a model whose capabilities include tools for reliable VS Code agent edits." >&2
-                fi
-            else
-                echo "Tool calling capability check skipped: model metadata unavailable."
-            fi
-        else
-            echo "Endpoint or model check failed: $TAGS_URL ($MODEL)" >&2
-            exit 1
-        fi
-    else
-        echo "Endpoint check skipped: curl is not installed."
     fi
 
     echo "Preflight complete."
@@ -486,6 +517,7 @@ jq -n \
     --arg api_url "$CHAT_URL" \
     --arg model "$MODEL" \
     --arg approval "$APPROVAL_MODE" \
+    --arg allow "$ALLOW_UNSUPPORTED_TOOLS" \
     '{
       mcpServers:{
         agnt:{
@@ -497,6 +529,7 @@ jq -n \
             AGNT_DIR:$mcp_agnt_dir,
             AGNT_APPROVAL_MODE:$approval,
             AGNT_MCP_ALLOW_EXEC:"0",
+            AGNT_ALLOW_UNSUPPORTED_TOOLS:$allow,
             AGNT_RUNTIME:"ollama",
             AGNT_API_URL:$api_url,
             AGNT_MODEL_NAME:$model,

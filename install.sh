@@ -93,6 +93,7 @@ COMPACT_KEEP_MESSAGES="${AGNT_COMPACT_KEEP_MESSAGES:-12}"
 APPROVAL_MODE="${AGNT_APPROVAL_MODE:-ask}"
 MCP_ALLOW_EXEC="${AGNT_MCP_ALLOW_EXEC:-0}"
 AGENT_MODE="${AGNT_AGENT_MODE:-act}"
+ALLOW_UNSUPPORTED_TOOLS="${AGNT_ALLOW_UNSUPPORTED_TOOLS:-0}"
 PULL_IMAGE=0
 RECREATE_CONTAINER=0
 CONTAINER_SMOKE=0
@@ -691,6 +692,7 @@ save_configuration() {
         shell_export AGNT_APPROVAL_MODE "$APPROVAL_MODE"
         shell_export AGNT_MCP_ALLOW_EXEC "$MCP_ALLOW_EXEC"
         shell_export AGNT_AGENT_MODE "$AGENT_MODE"
+        shell_export AGNT_ALLOW_UNSUPPORTED_TOOLS "$ALLOW_UNSUPPORTED_TOOLS"
     } >"$REPO_CONFIG"
 
     cp -- "$REPO_CONFIG" "$USER_CONFIG"
@@ -718,6 +720,22 @@ if [[ "$CHECK_ONLY" == "1" ]]; then
                 && "$CONTAINER_RUNTIME" container inspect agnt-host >/dev/null 2>&1; then
                 if "$CONTAINER_RUNTIME" exec agnt-host curl -fsS --max-time 3 http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
                     echo "Ollama is ready in agnt-host."
+                    MODEL_TO_CHECK="${OLLAMA_MODEL:-${AGNT_OLLAMA_MODEL:-}}"
+                    if [[ -n "$MODEL_TO_CHECK" ]]; then
+                        if SHOW_BODY="$("$CONTAINER_RUNTIME" exec agnt-host curl -fsS --max-time 5 \
+                            -H "Content-Type: application/json" \
+                            --data-binary "$(jq -nc --arg model "$MODEL_TO_CHECK" '{model:$model}')" \
+                            http://127.0.0.1:11434/api/show 2>/dev/null)" \
+                            && jq -e '.capabilities | index("tools")' >/dev/null 2>&1 <<<"$SHOW_BODY"; then
+                            echo "Ollama model tool calling: advertised ($MODEL_TO_CHECK)"
+                        else
+                            echo "Ollama model tool calling: not advertised or unavailable ($MODEL_TO_CHECK)" >&2
+                            if [[ "${AGNT_ALLOW_UNSUPPORTED_TOOLS:-0}" != "1" ]]; then
+                                exit 1
+                            fi
+                            echo "Unsupported-tools override enabled: continuing."
+                        fi
+                    fi
                 else
                     echo "Ollama is not ready in agnt-host."
                 fi

@@ -13,6 +13,7 @@
         "AGNT_WORKSPACE": "/workspaces/AGNT",
         "AGNT_APPROVAL_MODE": "allow",
         "AGNT_MCP_ALLOW_EXEC": "0",
+        "AGNT_ALLOW_UNSUPPORTED_TOOLS": "0",
         "AGNT_RUNTIME": "ollama",
         "AGNT_API_URL": "http://host.containers.internal:11434/v1/chat/completions",
         "AGNT_MODEL_NAME": "mistral",

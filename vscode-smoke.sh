@@ -90,15 +90,19 @@ else
 fi
 
 TAGS_URL=""
+SHOW_URL=""
 case "$CHAT_URL" in
     */v1/chat/completions)
         TAGS_URL="${CHAT_URL%/v1/chat/completions}/api/tags"
+        SHOW_URL="${CHAT_URL%/v1/chat/completions}/api/show"
         ;;
     */api/chat)
         TAGS_URL="${CHAT_URL%/api/chat}/api/tags"
+        SHOW_URL="${CHAT_URL%/api/chat}/api/show"
         ;;
     *)
         TAGS_URL="${CHAT_URL%/}/api/tags"
+        SHOW_URL="${CHAT_URL%/}/api/show"
         ;;
 esac
 
@@ -117,6 +121,16 @@ if ! jq -e --arg model "$MODEL" '
     exit 1
 fi
 echo "PASS: runner endpoint reachable and model present"
+
+SHOW_BODY="$(curl -fsS --max-time 10 \
+    -H "Content-Type: application/json" \
+    --data-binary "$(jq -nc --arg model "$MODEL" '{model:$model}')" \
+    "$SHOW_URL")"
+if ! jq -e '.capabilities | index("tools")' >/dev/null 2>&1 <<<"$SHOW_BODY"; then
+    echo "Smoke check failed: model does not advertise tool calling." >&2
+    exit 1
+fi
+echo "PASS: model advertises tool calling"
 
 CHAT_PAYLOAD="$(jq -nc \
     --arg model "$MODEL" \
@@ -139,6 +153,48 @@ if [[ -z "$CHAT_TEXT" ]]; then
     exit 1
 fi
 echo "PASS: chat completion returned text"
+
+TOOL_PAYLOAD="$(jq -nc \
+    --arg model "$MODEL" \
+    '{
+        model:$model,
+        messages:[
+            {role:"system",content:"Call agnt_tool_proof exactly once. Do not answer with normal text."},
+            {role:"user",content:"Use the tool to return AGNT_TOOL_OK."}
+        ],
+        tools:[
+            {
+                type:"function",
+                function:{
+                    name:"agnt_tool_proof",
+                    description:"Return the supplied proof value.",
+                    parameters:{
+                        type:"object",
+                        properties:{
+                            value:{type:"string"}
+                        },
+                        required:["value"],
+                        additionalProperties:false
+                    }
+                }
+            }
+        ],
+        tool_choice:"required",
+        stream:false,
+        temperature:0
+    }')"
+TOOL_BODY="$(curl -fsS --max-time 120 \
+    -H "Content-Type: application/json" \
+    --data-binary "$TOOL_PAYLOAD" \
+    "$CHAT_URL")"
+if ! jq -e '
+    .choices[0].message.tool_calls[0].function.name == "agnt_tool_proof"
+    and (.choices[0].message.tool_calls[0].function.arguments | fromjson | .value == "AGNT_TOOL_OK")
+' >/dev/null 2>&1 <<<"$TOOL_BODY"; then
+    echo "Smoke check failed: Chat Completions tool negotiation did not return the proof tool call." >&2
+    exit 1
+fi
+echo "PASS: Chat Completions tool negotiation"
 
 PROOF_REL=".tmp/agnt-mcp-write-proof-$$.txt"
 PROOF_ABS="$WORKSPACE/$PROOF_REL"
