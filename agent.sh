@@ -39,6 +39,10 @@ if [[ -n "$EXPLICIT_AGNT_RUNTIME" ]]; then
 fi
 
 LOCAL_LLM_API="${AGNT_API_URL:-${LLAMA_API_URL:-http://127.0.0.1:9931/v1/chat/completions}}"
+if [[ -f /.dockerenv || -f /run/.containerenv || "${AGNT_RUNNING_IN_CONTAINER:-0}" == "1" ]]; then
+    LOCAL_LLM_API="${LOCAL_LLM_API/127.0.0.1/host.containers.internal}"
+    LOCAL_LLM_API="${LOCAL_LLM_API/localhost/host.containers.internal}"
+fi
 MCP_SERVER="${AGNT_MCP_SERVER:-$SCRIPT_DIR/mcp_server.sh}"
 if [[ -f /.dockerenv || -f /run/.containerenv || "${AGNT_RUNNING_IN_CONTAINER:-0}" == "1" ]]; then
     SESSIONS_DIR="${AGNT_SESSIONS_DIR:-/opt/agnt/sessions}"

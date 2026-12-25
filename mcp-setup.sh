@@ -102,6 +102,11 @@ case "$RUNTIME" in
         ;;
 esac
 
+if [[ -f /.dockerenv || -f /run/.containerenv ]]; then
+    API_URL="${API_URL/127.0.0.1/host.containers.internal}"
+    API_URL="${API_URL/localhost/host.containers.internal}"
+fi
+
 if [[ "$PRINT_ENV" == "1" ]]; then
     printf 'export AGNT_DIR=%q\n' "$AGNT_DIR"
     printf 'export AGNT_MODELS_DIR=%q\n' "${AGNT_MODELS_DIR:-$AGNT_DIR/models}"
