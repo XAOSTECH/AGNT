@@ -15,6 +15,10 @@ AGENT_SH="${AGNT_AGENT_SH:-$AGNT_DIR/agent.sh}"
 SESSIONS_DIR="${AGNT_SESSIONS_DIR:-$AGNT_DIR/sessions}"
 PARENT_SESSION_ID="${AGNT_SESSION_ID:-default}"
 PARENT_SESSION_DIR="${AGNT_SESSION_DIR:-}"
+if [[ -z "$PARENT_SESSION_DIR" ]]; then
+    PARENT_SESSION_DIR="$SESSIONS_DIR/$PARENT_SESSION_ID"
+fi
+CHECKPOINT_DIR="${AGNT_CHECKPOINT_DIR:-$PARENT_SESSION_DIR/checkpoints}"
 SUBAGENT_DEPTH="${AGNT_SUBAGENT_DEPTH:-0}"
 MAX_SUBAGENT_DEPTH="${AGNT_MAX_SUBAGENT_DEPTH:-2}"
 MAX_SUBAGENTS="${AGNT_MAX_SUBAGENTS:-3}"
@@ -76,6 +80,113 @@ resolve_path() {
 path_is_in_workspace() {
     local path="$1"
     [[ "$path" == "$ROOT" || "$path" == "$ROOT/"* ]]
+}
+
+checkpoint_mutation() {
+    local status="$1"
+    local resolved="$2"
+    local original="$3"
+    local rel="${resolved#"$ROOT"/}"
+    [[ -n "$rel" ]] || rel="."
+
+    local id
+    id="$(date -u +%Y%m%dT%H%M%SZ)-${RANDOM}"
+    local checkpoint_path="$CHECKPOINT_DIR/$id"
+    mkdir -p -- "$checkpoint_path"
+
+    if [[ "$status" == "modified" && -f "$original" ]]; then
+        cp -p -- "$original" "$checkpoint_path/original"
+    fi
+
+    jq -nc \
+        --arg id "$id" \
+        --arg status "$status" \
+        --arg path "$rel" \
+        --arg time "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        '{id:$id,status:$status,path:$path,time:$time}' \
+        >"$checkpoint_path/state.json"
+
+    CHECKPOINT_ID="$id"
+}
+
+list_checkpoints() {
+    mkdir -p -- "$CHECKPOINT_DIR"
+    local output="No checkpoints found."
+    local count=0
+    local state
+    if [[ -d "$CHECKPOINT_DIR" ]]; then
+        local -a states=()
+        while IFS= read -r -d '' state; do
+            states+=("$state")
+        done < <(find "$CHECKPOINT_DIR" -mindepth 2 -maxdepth 2 -name state.json -print0 2>/dev/null | sort -z)
+        if ((${#states[@]} > 0)); then
+            output="Checkpoints:"
+            for state in "${states[@]}"; do
+                [[ -f "$state" ]] || continue
+                local id status path time
+                id="$(jq -r '.id // ""' "$state" 2>/dev/null)"
+                status="$(jq -r '.status // ""' "$state" 2>/dev/null)"
+                path="$(jq -r '.path // ""' "$state" 2>/dev/null)"
+                time="$(jq -r '.time // ""' "$state" 2>/dev/null)"
+                [[ -n "$id" && -n "$path" ]] || continue
+                output+=$'\n'"- $id | $status | $path | $time"
+                ((count += 1))
+            done
+            if ((count == 0)); then
+                output="No checkpoints found."
+            fi
+        fi
+    fi
+    printf '%s' "$output"
+}
+
+restore_checkpoint() {
+    local id="$1"
+    [[ "$id" =~ ^[A-Za-z0-9._-]+$ ]] || {
+        RESTORE_RESULT="Invalid checkpoint ID."
+        return 0
+    }
+
+    local checkpoint_path="$CHECKPOINT_DIR/$id"
+    local state="$checkpoint_path/state.json"
+    [[ -f "$state" ]] || {
+        RESTORE_RESULT="Checkpoint not found: $id"
+        return 0
+    }
+
+    local status path
+    status="$(jq -r '.status // ""' "$state" 2>/dev/null)"
+    path="$(jq -r '.path // ""' "$state" 2>/dev/null)"
+    [[ -n "$status" && -n "$path" ]] || {
+        RESTORE_RESULT="Checkpoint state is invalid: $id"
+        return 0
+    }
+
+    local resolved
+    resolved="$(resolve_path "$path")"
+    if ! path_is_in_workspace "$resolved"; then
+        RESTORE_RESULT="Checkpoint path is outside the workspace: $path"
+        return 0
+    fi
+
+    if [[ "$status" == "created" ]]; then
+        if [[ -e "$resolved" ]] && ask_operator "restoring checkpoint $id by removing $path"; then
+            rm -f -- "$resolved"
+            RESTORE_RESULT="Checkpoint restored: $id removed $path"
+        else
+            RESTORE_RESULT="Checkpoint restore denied or file already absent: $id"
+        fi
+    elif [[ "$status" == "modified" && -f "$checkpoint_path/original" ]]; then
+        if ask_operator "restoring checkpoint $id over $path"; then
+            mkdir -p -- "$(dirname -- "$resolved")"
+            cp -p -- "$checkpoint_path/original" "$resolved"
+            RESTORE_RESULT="Checkpoint restored: $id restored $path"
+        else
+            RESTORE_RESULT="Checkpoint restore denied: $id"
+        fi
+    else
+        RESTORE_RESULT="Checkpoint cannot be restored: $id"
+    fi
 }
 
 ask_operator() {
@@ -501,7 +612,8 @@ while IFS= read -r line; do
                         tools:[
                             {name:"list_dir",description:"List a directory inside the selected workspace.",inputSchema:{type:"object",properties:{path:{type:"string"}},required:["path"]}},
                             {name:"file_read",description:"Read a text file inside the selected workspace.",inputSchema:{type:"object",properties:{path:{type:"string"}},required:["path"]}},
-                            {name:"repo_map",description:"List a lightweight repository file map inside the workspace.",inputSchema:{type:"object",properties:{path:{type:"string"},limit:{type:"integer"}}}}
+                            {name:"repo_map",description:"List a lightweight repository file map inside the workspace.",inputSchema:{type:"object",properties:{path:{type:"string"},limit:{type:"integer"}}}},
+                            {name:"list_checkpoints",description:"List session-local mutation checkpoints.",inputSchema:{type:"object",properties:{}}}
                         ]
                     }
                 }'
@@ -520,6 +632,8 @@ while IFS= read -r line; do
                             {name:"file_replace",description:"Replace one exact text block in an existing workspace file.",inputSchema:{type:"object",properties:{path:{type:"string"},old_text:{type:"string"},new_text:{type:"string"}},required:["path","old_text","new_text"]}},
                             {name:"sys_exec",description:"Run an allowlisted command inside the workspace.",inputSchema:{type:"object",properties:{command:{type:"string"}},required:["command"]}},
                             {name:"repo_map",description:"List a lightweight repository file map inside the workspace.",inputSchema:{type:"object",properties:{path:{type:"string"},limit:{type:"integer"}}}},
+                            {name:"list_checkpoints",description:"List session-local mutation checkpoints.",inputSchema:{type:"object",properties:{}}},
+                            {name:"restore_checkpoint",description:"Restore one session-local mutation checkpoint.",inputSchema:{type:"object",properties:{id:{type:"string"}},required:["id"]}},
                             {name:"spawn_subagent",description:"Spawn one bounded sub-agent for an independent subtask.",inputSchema:{type:"object",properties:{name:{type:"string"},task:{type:"string"}},required:["task"]}},
                             {name:"spawn_subagents",description:"Spawn a small group of bounded sub-agents sequentially.",inputSchema:{type:"object",properties:{tasks:{type:"array",items:{type:"object",properties:{name:{type:"string"},task:{type:"string"}},required:["task"]}}},required:["tasks"]}}
                         ]
@@ -596,6 +710,7 @@ while IFS= read -r line; do
             elif [[ -e "$resolved" ]]; then
                 send_result "$id" "Error: file already exists. Use file_replace or file_append: $path"
             elif ask_operator "creating $path"; then
+                checkpoint_mutation "created" "$resolved" "$resolved"
                 mkdir -p -- "$(dirname -- "$resolved")"
                 printf '%s' "$content" >"$resolved"
                 send_result "$id" "File written successfully: $path"
@@ -621,6 +736,7 @@ while IFS= read -r line; do
             elif [[ ! -f "$resolved" ]]; then
                 send_result "$id" "Error: file not found: $path"
             elif ask_operator "appending to $path"; then
+                checkpoint_mutation "modified" "$resolved" "$resolved"
                 printf '%s' "$content" >>"$resolved"
                 send_result "$id" "Content appended successfully: $path"
             else
@@ -650,6 +766,7 @@ while IFS= read -r line; do
             elif [[ ! -f "$resolved" ]]; then
                 send_result "$id" "Error: file not found: $path"
             elif ask_operator "replacing text in $path"; then
+                checkpoint_mutation "modified" "$resolved" "$resolved"
                 temporary="$(mktemp "${resolved}.tmp.XXXXXX")"
                 replacement_status=0
                 OLD_ARG="$old_text" NEW_ARG="$new_text" awk '
@@ -767,6 +884,24 @@ while IFS= read -r line; do
                 map_output+="(limited to $limit entries)"$'\n'
             fi
             send_result "$id" "$map_output"
+            ;;
+
+        list_checkpoints)
+            send_result "$id" "$(list_checkpoints)"
+            ;;
+
+        restore_checkpoint)
+            if [[ "$AGENT_MODE" == "plan" ]]; then
+                send_result "$id" "PLAN MODE DENIED: checkpoint restore is a mutation."
+                continue
+            fi
+            checkpoint_id="$(jq -r '.id // empty' <<<"$arguments")"
+            [[ -n "$checkpoint_id" ]] || {
+                send_error "$id" "restore_checkpoint requires an id"
+                continue
+            }
+            restore_checkpoint "$checkpoint_id"
+            send_result "$id" "$RESTORE_RESULT"
             ;;
 
         spawn_subagent)

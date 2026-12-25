@@ -367,6 +367,8 @@ Available tools:
 7. spawn_subagent: {\"tool\":\"spawn_subagent\",\"arguments\":{\"name\":\"focused-task\",\"task\":\"Inspect one bounded subtask and return a verified summary.\"}}
 8. spawn_subagents: {\"tool\":\"spawn_subagents\",\"arguments\":{\"tasks\":[{\"name\":\"review-code\",\"task\":\"Review one area and report findings.\"}]}}
 9. repo_map: {\"tool\":\"repo_map\",\"arguments\":{\"path\":\".\",\"limit\":300}}
+10. list_checkpoints: {\"tool\":\"list_checkpoints\",\"arguments\":{}}
+11. restore_checkpoint: {\"tool\":\"restore_checkpoint\",\"arguments\":{\"id\":\"checkpoint-id\"}}
 
 Mandatory workflow:
 - Work continuously until the task is complete or blocked.
@@ -489,6 +491,26 @@ TOOLS="$(jq -nc '[
                     path:{type:"string",description:"Relative repository directory."},
                     limit:{type:"integer",description:"Maximum file entries."}
                 }
+            }
+        }
+    },
+    {
+        type:"function",
+        function:{
+            name:"list_checkpoints",
+            description:"List session-local mutation checkpoints.",
+            parameters:{type:"object",properties:{}}
+        }
+    },
+    {
+        type:"function",
+        function:{
+            name:"restore_checkpoint",
+            description:"Restore one session-local mutation checkpoint.",
+            parameters:{
+                type:"object",
+                properties:{id:{type:"string",description:"Checkpoint ID."}},
+                required:["id"]
             }
         }
     }
