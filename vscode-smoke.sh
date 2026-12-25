@@ -143,10 +143,10 @@ echo "PASS: chat completion returned text"
 MCP_OUTPUT="$(printf '%s\n' \
     '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-25","capabilities":{},"clientInfo":{"name":"vscode-smoke","version":"1"}}}' \
     '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
-    '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"file_read","arguments":{"path":"agent.sh"}}}' |
-    AGNT_WORKSPACE="$WORKSPACE" \
-    AGNT_APPROVAL_MODE=allow \
-    "$MCP_SERVER")"
+    '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"file_read","arguments":{"path":"agent.sh"}}}' \
+    | AGNT_WORKSPACE="$WORKSPACE" \
+        AGNT_APPROVAL_MODE=allow \
+        "$MCP_SERVER")"
 
 if ! jq -e '.id == 1 and .result.serverInfo.name == "host-coder-mcp"' >/dev/null 2>&1 \
     <<<"$(printf '%s\n' "$MCP_OUTPUT" | jq -c 'select(.id == 1)' 2>/dev/null)"; then
