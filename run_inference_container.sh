@@ -31,6 +31,7 @@ Options:
   --api-url URL
   --workspace PATH
   --gpu none|auto|nvidia|amd
+  --network NAME
   --container-runtime podman|docker
   --image IMAGE
   --pull-image
@@ -58,6 +59,7 @@ Environment:
   AGNT_PORT                llama.cpp host port (default: 9931)
   AGNT_OLLAMA_PORT         Ollama host port (default: 11434)
   AGNT_GPU                 none, auto, nvidia or amd
+  AGNT_NETWORK             AGNT private container network (default: agnt)
 
 The script reuses devcontrol/dev-tools:latest. It adds no resource flags.
 Image pulling and model loading remain explicit operator actions.
@@ -71,6 +73,7 @@ CONTAINER_NAME="${AGNT_HOST_CONTAINER_NAME:-agnt-host}"
 MODEL="${AGNT_MODEL:-${AGNT_OLLAMA_MODEL:-}}"
 API_URL="${AGNT_API_URL:-}"
 GPU="${AGNT_GPU:-auto}"
+CONTAINER_NETWORK="${AGNT_NETWORK:-agnt}"
 PULL_IMAGE=0
 INSTALL_OLLAMA=0
 PULL_MODEL=0
@@ -134,6 +137,14 @@ while [[ $# -gt 0 ]]; do
                 exit 2
             }
             GPU="$2"
+            shift 2
+            ;;
+        --network)
+            [[ $# -ge 2 ]] || {
+                echo "run_inference_container.sh: --network requires a network name" >&2
+                exit 2
+            }
+            CONTAINER_NETWORK="$2"
             shift 2
             ;;
         --container-runtime)
@@ -292,6 +303,26 @@ container_running() {
         [[ "$(podman inspect --format '{{.State.Status}}' "$CONTAINER_NAME" 2>/dev/null)" == "running" ]]
     else
         [[ "$(docker inspect --format '{{.State.Status}}' "$CONTAINER_NAME" 2>/dev/null)" == "running" ]]
+    fi
+}
+
+ensure_container_network() {
+    if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
+        podman network exists "$CONTAINER_NETWORK" >/dev/null 2>&1 \
+            || podman network create "$CONTAINER_NETWORK" >/dev/null
+    else
+        docker network inspect "$CONTAINER_NETWORK" >/dev/null 2>&1 \
+            || docker network create "$CONTAINER_NETWORK" >/dev/null
+    fi
+}
+
+container_is_on_network() {
+    if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
+        podman inspect --format '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{"\n"}}{{end}}' "$CONTAINER_NAME" 2>/dev/null \
+            | grep -Fxq "$CONTAINER_NETWORK"
+    else
+        docker inspect --format '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{"\n"}}{{end}}' "$CONTAINER_NAME" 2>/dev/null \
+            | grep -Fxq "$CONTAINER_NETWORK"
     fi
 }
 
@@ -673,6 +704,12 @@ if [[ "$CHECK_ONLY" == "1" ]]; then
                 echo "GPU profile: mismatch" >&2
                 exit 1
             fi
+            if container_is_on_network; then
+                echo "Container network: $CONTAINER_NETWORK"
+            else
+                echo "Container network: not connected" >&2
+                exit 1
+            fi
         else
             echo "Container: exists but is not running"
         fi
@@ -689,6 +726,19 @@ fi
 
 prune_stale_runner_storage
 
+if [[ "$DRY_RUN" != "1" ]]; then
+    ensure_container_network
+
+    if container_exists && container_running && ! container_is_on_network; then
+        echo "[agnt-host] connecting to container network: $CONTAINER_NETWORK"
+        if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
+            podman network connect "$CONTAINER_NETWORK" "$CONTAINER_NAME"
+        else
+            docker network connect "$CONTAINER_NETWORK" "$CONTAINER_NAME"
+        fi
+    fi
+fi
+
 if [[ "$PULL_IMAGE" == "1" ]]; then
     if [[ "$DRY_RUN" == "1" ]]; then
         echo "+ $CONTAINER_RUNTIME pull $CONTAINER_IMAGE"
@@ -699,11 +749,13 @@ fi
 if [[ "$DRY_RUN" == "1" ]]; then
     echo "+ reuse image: $CONTAINER_IMAGE"
     echo "+ GPU profile: $GPU_PROFILE"
+    echo "+ network: $CONTAINER_NETWORK"
     if [[ "$RUNTIME" == "llama" || "$RUNTIME" == "ollama" ]]; then
         echo "+ publish: 127.0.0.1:$HOST_PORT:$CONTAINER_PORT"
     fi
     echo "+ bind: $AGNT_DIR/agent.sh:/opt/agnt/agent.sh:ro"
     echo "+ bind: $AGNT_DIR/mcp_server.sh:/opt/agnt/mcp_server.sh:ro"
+    echo "+ bind: $AGNT_DIR/vscode-setup.sh:/opt/agnt/vscode-setup.sh:ro"
     echo "+ bind: $SESSIONS_DIR:/opt/agnt/sessions:rw"
     if [[ -n "$WORKSPACE" ]]; then
         echo "+ bind: $WORKSPACE:/workspace:rw"
@@ -830,12 +882,14 @@ else
     bind_args=(
         -v "$AGNT_DIR/agent.sh:/opt/agnt/agent.sh:ro"
         -v "$AGNT_DIR/mcp_server.sh:/opt/agnt/mcp_server.sh:ro"
+        -v "$AGNT_DIR/vscode-setup.sh:/opt/agnt/vscode-setup.sh:ro"
         -v "$SESSIONS_DIR:/opt/agnt/sessions:rw"
     )
     if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
         bind_args=(
             -v "$AGNT_DIR/agent.sh:/opt/agnt/agent.sh:ro,Z"
             -v "$AGNT_DIR/mcp_server.sh:/opt/agnt/mcp_server.sh:ro,Z"
+            -v "$AGNT_DIR/vscode-setup.sh:/opt/agnt/vscode-setup.sh:ro,Z"
             -v "$SESSIONS_DIR:/opt/agnt/sessions:rw,Z"
         )
     fi
@@ -925,6 +979,7 @@ else
         --env AGNT_RUNTIME="$RUNTIME"
         --env AGNT_API_URL="$API_URL_IN_CONTAINER"
         --env LLAMA_API_URL="$API_URL_IN_CONTAINER"
+        --env AGNT_NETWORK="$CONTAINER_NETWORK" \
         --env AGNT_GPU="$GPU_PROFILE"
     )
     if [[ -n "$WORKSPACE" ]]; then
@@ -933,6 +988,7 @@ else
 
     "$CONTAINER_RUNTIME" run -d \
         --name "$CONTAINER_NAME" \
+        --network "$CONTAINER_NETWORK" \
         --init \
         --restart=unless-stopped \
         --add-host=host.containers.internal:host-gateway \

@@ -46,6 +46,7 @@ Options:
   --containerfile PATH
   --cuda-base-image IMAGE
   --gpu none|auto|nvidia|amd
+  --network NAME
   --pull-image
   --recreate-container
   --start-inference
@@ -85,6 +86,7 @@ STANDALONE_IMAGE="${AGNT_STANDALONE_IMAGE:-}"
 CONTAINERFILE="${AGNT_CONTAINERFILE:-}"
 CUDA_BASE_IMAGE="${AGNT_CUDA_BASE_IMAGE:-}"
 GPU="${AGNT_GPU:-auto}"
+CONTAINER_NETWORK="${AGNT_NETWORK:-agnt}"
 CONTEXT_MESSAGES="${AGNT_CONTEXT_MESSAGES:-80}"
 COMPACT_CONTEXT_MESSAGES="${AGNT_COMPACT_CONTEXT_MESSAGES:-40}"
 COMPACT_KEEP_MESSAGES="${AGNT_COMPACT_KEEP_MESSAGES:-12}"
@@ -266,6 +268,14 @@ while [[ $# -gt 0 ]]; do
                 exit 2
             }
             GPU="$2"
+            shift 2
+            ;;
+        --network)
+            [[ $# -ge 2 ]] || {
+                echo "install.sh: --network requires a network name" >&2
+                exit 2
+            }
+            CONTAINER_NETWORK="$2"
             shift 2
             ;;
         --container-image)
@@ -667,6 +677,7 @@ save_configuration() {
         shell_export AGNT_CONTAINERFILE "$CONTAINERFILE"
         shell_export AGNT_CUDA_BASE_IMAGE "$CUDA_BASE_IMAGE"
         shell_export AGNT_GPU "$GPU"
+        shell_export AGNT_NETWORK "$CONTAINER_NETWORK"
         shell_export AGNT_START_INFERENCE "$START_INFERENCE"
         shell_export AGNT_PULL_MODEL "$PULL_MODEL"
         shell_export AGNT_INSTALL_OLLAMA "$INSTALL_OLLAMA"
@@ -747,6 +758,7 @@ else
                 --container-image "$CONTAINER_IMAGE"
                 --workspace "$WORKSPACE"
                 --gpu "$GPU"
+                --network "$CONTAINER_NETWORK"
             )
             if [[ -n "$STANDALONE_IMAGE" ]]; then
                 CONTAINERISE_ARGS+=(--standalone-image "$STANDALONE_IMAGE")

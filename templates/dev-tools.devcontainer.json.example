@@ -5,7 +5,8 @@
   "workspaceMount": "source=${localWorkspaceFolder},target=/workspaces/AGNT,type=bind",
   "workspaceFolder": "/workspaces/AGNT",
   "runArgs": [
-    "--add-host=host.containers.internal:host-gateway"
+    "--add-host=host.containers.internal:host-gateway",
+    "--network=agnt"
   ],
   "mounts": [
     "source=${localWorkspaceFolder}/AGNT/agent.sh,target=/opt/agnt/agent.sh,type=bind,readonly",
@@ -17,7 +18,7 @@
     "AGNT_DIR": "/opt/agnt",
     "AGNT_WORKSPACE": "/workspaces/AGNT",
     "AGNT_RUNTIME": "ollama",
-    "AGNT_API_URL": "http://host.containers.internal:11434/v1/chat/completions",
+    "AGNT_API_URL": "http://agnt-host:11434/v1/chat/completions",
     "AGNT_MODEL_NAME": "mistral",
     "AGNT_OLLAMA_MODEL": "mistral",
     "AGNT_VSCODE_APPROVAL_MODE": "allow",
