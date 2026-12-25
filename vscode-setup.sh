@@ -31,6 +31,8 @@ Options:
   --context-window COUNT
   --chat-models-file PATH
   --chat-model-name NAME
+  --approval-mode ask|allow|deny
+  --check
   --dry-run
   -h, --help
 
@@ -43,12 +45,14 @@ The Ollama API key field is a non-secret dummy value because Ollama ignores auth
 EOF
 }
 
-WORKSPACE="${AGNT_WORKSPACE:-$(cd -- "$SCRIPT_DIR/.." 2>/dev/null && pwd -P || pwd -P)}"
+WORKSPACE="${AGNT_WORKSPACE:-$SCRIPT_DIR}"
 MODEL="${AGNT_OLLAMA_MODEL:-mistral}"
 CONTEXT_WINDOW="${AGNT_CHAT_CONTEXT_WINDOW:-32768}"
 CHAT_MODEL_NAME="${AGNT_CHAT_MODEL_NAME:-AGNT Ollama $MODEL}"
 CHAT_MODELS_FILE="${AGNT_CHAT_MODELS_FILE:-}"
 CHAT_URL="${AGNT_CHAT_URL:-}"
+APPROVAL_MODE="${AGNT_APPROVAL_MODE:-allow}"
+CHECK_ONLY=0
 DRY_RUN=0
 
 in_container() {
@@ -105,6 +109,18 @@ while [[ $# -gt 0 ]]; do
             CHAT_MODEL_NAME="$2"
             shift 2
             ;;
+        --approval-mode)
+            [[ $# -ge 2 ]] || {
+                echo "vscode-setup.sh: --approval-mode requires ask, allow or deny" >&2
+                exit 2
+            }
+            APPROVAL_MODE="$2"
+            shift 2
+            ;;
+        --check)
+            CHECK_ONLY=1
+            shift
+            ;;
         --dry-run)
             DRY_RUN=1
             shift
@@ -129,9 +145,9 @@ WORKSPACE="$(cd -- "$WORKSPACE" && pwd -P)"
 
 if ! in_container; then
     cat >&2 <<'EOF'
-[vscode-setup] This script must run inside the PRC devcontainer.
-Open a VS Code terminal (already inside the devcontainer) and run:
-  bash /workspaces/PRC/AGNT/vscode-setup.sh [options]
+[vscode-setup] This script must run inside the project devcontainer.
+Open a VS Code terminal inside that container and run:
+  bash AGNT/vscode-setup.sh [options]
 EOF
     exit 1
 fi
@@ -140,17 +156,96 @@ if [[ -z "$CHAT_URL" ]]; then
     CHAT_URL="http://host.containers.internal:11434/v1/chat/completions"
 fi
 
+case "$APPROVAL_MODE" in
+    ask | allow | deny)
+        ;;
+    *)
+        echo "vscode-setup.sh: --approval-mode requires ask, allow or deny" >&2
+        exit 2
+        ;;
+esac
+
+if [[ ! "$CONTEXT_WINDOW" =~ ^[0-9]+$ ]] || [[ "$CONTEXT_WINDOW" -lt 1024 ]]; then
+    echo "vscode-setup.sh: --context-window must be an integer of at least 1024" >&2
+    exit 2
+fi
+
 if [[ -z "$CHAT_MODELS_FILE" ]]; then
     CHAT_MODELS_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/Code/User/chatLanguageModels.json"
 fi
 
 MCP_FILE="$WORKSPACE/.mcp.json"
+MCP_SERVER=""
+MCP_AGNT_DIR=""
+if [[ -f "/opt/agnt/mcp_server.sh" ]]; then
+    MCP_SERVER="/opt/agnt/mcp_server.sh"
+    MCP_AGNT_DIR="/opt/agnt"
+elif [[ -f "$AGNT_DIR/mcp_server.sh" ]]; then
+    MCP_SERVER="$AGNT_DIR/mcp_server.sh"
+    MCP_AGNT_DIR="$AGNT_DIR"
+else
+    echo "vscode-setup.sh: AGNT MCP server not found." >&2
+    echo "Mount $AGNT_DIR/mcp_server.sh at /opt/agnt/mcp_server.sh or run setup from the AGNT checkout." >&2
+    exit 1
+fi
 
 echo "VS Code workspace: $WORKSPACE"
 echo "Chat endpoint: $CHAT_URL"
 echo "Chat model: $CHAT_MODEL_NAME ($MODEL)"
 echo "MCP config: $MCP_FILE"
 echo "Chat models: $CHAT_MODELS_FILE"
+echo "MCP server: $MCP_SERVER"
+echo "MCP approval: $APPROVAL_MODE"
+echo "MCP shell execution: disabled by default"
+
+if [[ "$CHECK_ONLY" == "1" ]]; then
+    if ! command -v jq >/dev/null 2>&1; then
+        echo "vscode-setup.sh: jq is required for preflight checks." >&2
+        exit 1
+    fi
+    if [[ -f "$MCP_FILE" ]] && ! jq -e '.mcpServers.agnt' "$MCP_FILE" >/dev/null 2>&1; then
+        echo "vscode-setup.sh: existing MCP config does not contain mcpServers.agnt." >&2
+        exit 1
+    fi
+
+    if [[ -f "$CHAT_MODELS_FILE" ]] && ! jq -e 'type == "array"' "$CHAT_MODELS_FILE" >/dev/null 2>&1; then
+        echo "vscode-setup.sh: existing chat model config is not a JSON array." >&2
+        exit 1
+    fi
+
+    TAGS_URL=""
+    case "$CHAT_URL" in
+        */v1/chat/completions)
+            TAGS_URL="${CHAT_URL%/v1/chat/completions}/api/tags"
+            ;;
+        */api/chat)
+            TAGS_URL="${CHAT_URL%/api/chat}/api/tags"
+            ;;
+        *)
+            TAGS_URL="${CHAT_URL%/}/api/tags"
+            ;;
+    esac
+
+    if command -v curl >/dev/null 2>&1; then
+        if TAGS_BODY="$(curl -fsS --max-time 10 "$TAGS_URL" 2>/dev/null)" \
+            && jq -e --arg model "$MODEL" '
+                any(.models[]?;
+                    (.name == $model)
+                    or (.name | startswith($model + ":")))
+            ' >/dev/null 2>&1 <<<"$TAGS_BODY"; then
+            echo "Endpoint: reachable"
+            echo "Model: present ($MODEL)"
+        else
+            echo "Endpoint or model check failed: $TAGS_URL ($MODEL)" >&2
+            exit 1
+        fi
+    else
+        echo "Endpoint check skipped: curl is not installed."
+    fi
+
+    echo "Preflight complete."
+    exit 0
+fi
 
 if [[ "$DRY_RUN" == "1" ]]; then
     echo "+ write MCP config"
@@ -215,9 +310,11 @@ rm -f -- "$CHAT_MODELS_FILE.agnt-template"
 
 jq -n \
     --arg workspace "$WORKSPACE" \
-    --arg mcp_server "$AGNT_DIR/mcp_server.sh" \
+    --arg mcp_server "$MCP_SERVER" \
+    --arg mcp_agnt_dir "$MCP_AGNT_DIR" \
     --arg api_url "$CHAT_URL" \
     --arg model "$MODEL" \
+    --arg approval "$APPROVAL_MODE" \
     '{
       mcpServers:{
         agnt:{
@@ -227,7 +324,9 @@ jq -n \
           cwd:$workspace,
           env:{
             AGNT_WORKSPACE:$workspace,
-            AGNT_APPROVAL_MODE:"ask",
+            AGNT_DIR:$mcp_agnt_dir,
+            AGNT_APPROVAL_MODE:$approval,
+            AGNT_MCP_ALLOW_EXEC:"0",
             AGNT_RUNTIME:"ollama",
             AGNT_API_URL:$api_url,
             AGNT_MODEL_NAME:$model,
@@ -242,5 +341,8 @@ mv -- "$MCP_FILE.tmp" "$MCP_FILE"
 echo
 echo "VS Code setup complete."
 echo "1. Run Developer: Reload Window."
+echo "2. Prefer the native AGNT Ollama extension when available:"
+echo "   bash $AGNT_DIR/vscode-extension/build.sh"
+echo "3. In VS Code Chat, select the AGNT Ollama provider or custom endpoint."
 echo "2. Open Chat, select Manage Language Models."
 echo "3. Select AGNT Ollama -> $CHAT_MODEL_NAME."
