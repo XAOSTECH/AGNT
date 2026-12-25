@@ -127,6 +127,10 @@ export function activate(context: vscode.ExtensionContext): void {
                 version: m.name,
                 maxInputTokens: m.max_input_tokens ?? m.context_length ?? 32768,
                 maxOutputTokens: 4096,
+                capabilities: {
+                    imageInput: false,
+                    toolCalling: true
+                },
                 ollamaName: m.name,
                 endpoint
             }));
@@ -202,6 +206,17 @@ export function activate(context: vscode.ExtensionContext): void {
                     if (processLine(line)) return;
                 }
             }
+        },
+
+        async provideTokenCount(
+            _model: AgntModel,
+            text: string | vscode.LanguageModelChatRequestMessage,
+            _token: vscode.CancellationToken
+        ): Promise<number> {
+            const source = typeof text === 'string'
+                ? text
+                : JSON.stringify(toOllamaMessages([text]));
+            return Math.ceil(source.length / 4);
         }
     };
 
