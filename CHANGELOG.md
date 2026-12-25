@@ -48,6 +48,9 @@
 - container files + run dispatcher + gitignore + use 9931
 
 ### Fixed
+- align Custom Endpoint metadata with VS Code 1.151.1
+- remove unsupported direct-endpoint setting from generated VS Code setup
+- avoid Podman network attachment on reruns with pasta runtimes
 - unify generated environment format
 - apply ShellCheck and shfmt remediation
 - support Docker and Podman aliases

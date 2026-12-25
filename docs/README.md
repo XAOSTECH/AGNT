@@ -160,6 +160,8 @@ The setup script writes:
 
 The chat model uses a dummy `apiKey: "ollama"` value because Ollama ignores authentication. It is not a secret.
 
+The model visibility toggle is owned by VS Code. Open **Chat: Manage Language Models**, find **AGNT Ollama mistral**, and enable its eye icon if hidden. AGNT does not write VS Code's internal `chatModelVisibility` storage key.
+
 No npm install, VS Code extension build or VSIX installation is required. `.mcp.json` supplies workspace tools and `chatLanguageModels.json` supplies the local chat model.
 
 The custom endpoint model is registered with `vendor: "customendpoint"`, `apiType: "chat-completions"`, `toolCalling: true`, `contextWindow` and `maxOutputTokens`. VS Code 1.151.1 derives `maxInputTokens` as `contextWindow - maxOutputTokens`; model-level `apiType` is not required.
