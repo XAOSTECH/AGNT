@@ -36,14 +36,14 @@ Profiles:
   ubuntu26.04    Build a standalone Ubuntu 26.04 runner image
   cuda           Build a CUDA runner from an operator-selected base image
   lightweight    Build a small Ubuntu 26.04 runner image
-  host           Print the host-runner fallback
 
 Options:
-  --profile dev-tools|ubuntu26.04|cuda|lightweight|host
+  --profile dev-tools|ubuntu26.04|cuda|lightweight
   --runtime llama|ollama|openai
   --model NAME
   --ollama-model NAME
   --api-url URL
+  --workspace PATH
   --container-runtime podman|docker
   --container-image IMAGE
   --standalone-image IMAGE
@@ -77,6 +77,7 @@ RUNTIME="${AGNT_RUNTIME:-llama}"
 MODEL="${AGNT_MODEL:-}"
 OLLAMA_MODEL="${AGNT_OLLAMA_MODEL:-}"
 API_URL="${AGNT_API_URL:-}"
+WORKSPACE="${AGNT_WORKSPACE:-}"
 CONTAINER_RUNTIME="${AGNT_CONTAINER_RUNTIME:-}"
 CONTAINER_IMAGE="${AGNT_CONTAINER_IMAGE:-devcontrol/dev-tools:latest}"
 STANDALONE_IMAGE="${AGNT_STANDALONE_IMAGE:-}"
@@ -146,6 +147,14 @@ while [[ $# -gt 0 ]]; do
                 exit 2
             }
             API_URL="$2"
+            shift 2
+            ;;
+        --workspace)
+            [[ $# -ge 2 ]] || {
+                echo "containerise.sh: --workspace requires a path" >&2
+                exit 2
+            }
+            WORKSPACE="$2"
             shift 2
             ;;
         --container-runtime)
@@ -470,6 +479,9 @@ RUNNER_ARGS=(
     --container-runtime "$CONTAINER_RUNTIME"
     --image "$CONTAINER_IMAGE"
 )
+if [[ -n "$WORKSPACE" ]]; then
+    RUNNER_ARGS+=(--workspace "$WORKSPACE")
+fi
 if [[ -n "$MODEL" ]]; then
     RUNNER_ARGS+=(--model "$MODEL")
 fi

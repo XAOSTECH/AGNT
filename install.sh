@@ -973,6 +973,7 @@ else
                 --profile "$CONTAINER_PROFILE"
                 --container-runtime "$CONTAINER_RUNTIME"
                 --container-image "$CONTAINER_IMAGE"
+                --workspace "$WORKSPACE"
             )
             if [[ -n "$STANDALONE_IMAGE" ]]; then
                 CONTAINERISE_ARGS+=(--standalone-image "$STANDALONE_IMAGE")
