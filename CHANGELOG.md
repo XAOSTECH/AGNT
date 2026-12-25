@@ -2,6 +2,7 @@
 ## [0.1.1] - 2026-12-25
 
 ### Added
+- add optional vLLM container serving scaffold
 - remove VSIX build dependency
 - expose tool capabilities
 - add mutation checkpoints

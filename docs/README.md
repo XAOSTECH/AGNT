@@ -420,6 +420,8 @@ For another OpenAI-compatible local runtime, set `AGNT_RUNTIME=openai` and `AGNT
 ## vLLM backend comparison
 
 vLLM is a high-throughput inference and serving engine. It is not a coding-agent loop, repository index or VS Code integration.
+The benefit is optional: vLLM can improve throughput and GPU utilisation for longer-running or shared workloads, while AGNT continues to provide the project loop, MCP tools, approvals and sessions.
+It is deliberately not a requirement or a default. Ollama or llama.cpp remain simpler choices for one-off local use.
 
 The useful vLLM ideas for AGNT are:
 
@@ -429,16 +431,41 @@ The useful vLLM ideas for AGNT are:
 - enable tool calling with a model-specific parser and chat template;
 - use structured outputs only where a model and serving parser support it.
 
-AGNT can use vLLM as a separate container backend while keeping MCP, workspace files, approvals and sessions inside AGNT:
+AGNT can use vLLM as a separate container backend while keeping MCP, workspace files, approvals and sessions inside AGNT.
+The optional scaffold does not install vLLM on the host or pull an image or model without explicit flags:
+
+```bash
+./run_vllm_container.sh \
+    --container-runtime podman \
+    --model "$VLLM_MODEL" \
+    --tool-call-parser "$VLLM_TOOL_PARSER" \
+    --pull-image \
+    --recreate
+```
+
+For a local model directory instead of a public model ID:
+
+```bash
+./run_vllm_container.sh \
+    --container-runtime podman \
+    --model-path /absolute/path/to/model \
+    --tool-call-parser "$VLLM_TOOL_PARSER" \
+    --pull-image \
+    --recreate
+```
+
+Then connect the existing `agnt-host` runner to the optional server:
 
 ```bash
 ./install.sh \
     --runtime openai \
     --mode container \
-    --api-url http://vllm:8000/v1/chat/completions
+    --network agnt \
+    --api-url http://agnt-vllm:8000/v1/chat/completions
 ```
 
 The vLLM container must be on the same container network as `agnt-host`, expose a Chat Completions endpoint, and use a model with working tool-call support. vLLM tool calling requires `--enable-auto-tool-choice`, a model-specific `--tool-call-parser`, and, when needed, `--chat-template`. It does not provide AGNT's workspace search or file editing.
+Use `--check` to verify health and `--stop` to stop and remove only the named vLLM container.
 
 Use Ollama when the goal is the smallest local setup or a simple desktop/container model store. Use llama.cpp for a direct GGUF server and explicit CPU/GPU build control. Use vLLM when throughput, batching, tensor parallelism or structured serving features matter more than setup simplicity.
 
@@ -448,7 +475,7 @@ Official references:
 - [vLLM OpenAI-compatible server](https://docs.vllm.ai/en/latest/serving/online_serving/)
 - [vLLM tool calling](https://docs.vllm.ai/en/latest/features/tool_calling/)
 - [vLLM structured outputs](https://docs.vllm.ai/en/latest/features/structured_outputs/)
-- [vLLM Docker and container resources](https://github.com/vllm-project/vllm/tree/main/docker)
+- [vLLM Docker deployment](https://docs.vllm.ai/en/latest/deployment/docker/)
 
 ## Run the agent
 
