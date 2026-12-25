@@ -656,21 +656,13 @@ if ! image_exists; then
         echo "The dev-tools category image is not available locally:"
         echo "  $CONTAINER_IMAGE"
         echo "  1) Reuse or create it with dev-control"
-        echo "  2) Use host setup instead"
-        echo "  3) Cancel"
+        echo "  2) Cancel"
         read -r -p "Fallback [1]: " fallback_choice
         case "${fallback_choice:-1}" in
             1)
                 echo "Create the dev-tools image with dev-control:"
                 echo "  dc-contain --base --dev-tools --defaults"
                 echo "  dc-contain --img --dev-tools"
-                exit 0
-                ;;
-            2)
-                echo "Use the host fallback:"
-                echo "  ./install.sh --interactive --mode host"
-                echo "WARNING: host mode changes host packages or services."
-                echo "Undo host build cleanup with: ./cleanup.sh --remove-host-deps --remove-mcp-config"
                 exit 0
                 ;;
             *)

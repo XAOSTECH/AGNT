@@ -19,7 +19,7 @@ usage() {
     cat <<EOF
 Usage: install.sh [options]
 
-Prepare AGNT on the host or in a reusable local container.
+Prepare AGNT in a reusable local container.
 
 Options:
   --interactive
@@ -142,7 +142,7 @@ while [[ $# -gt 0 ]]; do
             ;;
         --mode)
             [[ $# -ge 2 ]] || {
-                echo "install.sh: --mode requires host, container, both or auto" >&2
+                echo "install.sh: --mode requires container or auto" >&2
                 exit 2
             }
             MODE="$2"
@@ -232,7 +232,7 @@ while [[ $# -gt 0 ]]; do
             ;;
         --container-profile)
             [[ $# -ge 2 ]] || {
-                echo "install.sh: --container-profile requires dev-tools, ubuntu26.04, cuda, lightweight or host" >&2
+                echo "install.sh: --container-profile requires dev-tools, ubuntu26.04, cuda or lightweight" >&2
                 exit 2
             }
             CONTAINER_PROFILE="$2"

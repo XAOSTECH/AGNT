@@ -110,7 +110,7 @@ while [[ $# -gt 0 ]]; do
             ;;
         --profile)
             [[ $# -ge 2 ]] || {
-                echo "containerise.sh: --profile requires dev-tools, ubuntu26.04, cuda, lightweight or host" >&2
+                echo "containerise.sh: --profile requires dev-tools, ubuntu26.04, cuda or lightweight" >&2
                 exit 2
             }
             PROFILE="$2"
@@ -251,7 +251,6 @@ if [[ "$PROFILE_EXPLICIT" == "0" && "$DRY_RUN" != "1" && -t 0 ]]; then
     echo "  2) Ubuntu 26.04 standalone"
     echo "  3) CUDA standalone"
     echo "  4) Lightweight Ubuntu 26.04 standalone"
-    echo "  5) Host runner fallback"
     read -r -p "Container profile [1]: " profile_choice
     case "${profile_choice:-1}" in
         1)
@@ -265,9 +264,6 @@ if [[ "$PROFILE_EXPLICIT" == "0" && "$DRY_RUN" != "1" && -t 0 ]]; then
             ;;
         4)
             PROFILE="lightweight"
-            ;;
-        5)
-            PROFILE="host"
             ;;
         *)
             PROFILE="dev-tools"
@@ -298,10 +294,9 @@ case "$PROFILE" in
         CONTAINERFILE="${CONTAINERFILE:-$TEMPLATE_DIR/lightweight.Containerfile}"
         ;;
     host)
-        echo "Host runner fallback:"
-        echo "  ./install.sh --runtime ${RUNTIME:-llama} --mode host"
-        echo "Container setup is not required."
-        exit 0
+        echo "Host runner mode is disabled." >&2
+        echo "Use a container profile: dev-tools, ubuntu26.04, cuda or lightweight." >&2
+        exit 2
         ;;
     *)
         echo "Unknown container profile: $PROFILE" >&2
@@ -401,19 +396,13 @@ if [[ "$PROFILE" == "dev-tools" ]]; then
         if [[ -t 0 ]]; then
             echo "The existing dev-tools category image is not available: $CONTAINER_IMAGE"
             echo "  1) Create or reuse it with dev-control"
-            echo "  2) Use host runner fallback"
-            echo "  3) Cancel"
+            echo "  2) Cancel"
             read -r -p "Fallback [1]: " devtools_choice
             case "${devtools_choice:-1}" in
                 1)
                     echo "Create it with dev-control:"
                     echo "  dc contain --base --dev-tools --defaults"
                     echo "  dc contain --img --dev-tools"
-                    exit 0
-                    ;;
-                2)
-                    echo "Host runner fallback:"
-                    echo "  ./install.sh --runtime $RUNTIME --mode host"
                     exit 0
                     ;;
                 *)
@@ -426,8 +415,6 @@ if [[ "$PROFILE" == "dev-tools" ]]; then
             echo "Create or reuse it with dev-control:" >&2
             echo "  dc contain --base --dev-tools --defaults" >&2
             echo "  dc contain --img --dev-tools" >&2
-            echo "Or use the host fallback:" >&2
-            echo "  ./install.sh --runtime $RUNTIME --mode host" >&2
             exit 1
         fi
     fi
