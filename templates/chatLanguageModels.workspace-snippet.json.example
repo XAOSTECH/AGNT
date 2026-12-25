@@ -1,0 +1,19 @@
+[
+  {
+    "name": "AGNT Ollama",
+    "vendor": "customendpoint",
+    "apiKey": "ollama",
+    "apiType": "chat-completions",
+    "models": [
+      {
+        "id": "mistral",
+        "name": "AGNT Ollama mistral",
+        "url": "http://agnt-host:11434/v1/chat/completions",
+        "toolCalling": true,
+        "vision": false,
+        "contextWindow": 32768,
+        "maxOutputTokens": 4096
+      }
+    ]
+  }
+]

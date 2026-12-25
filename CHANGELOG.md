@@ -48,6 +48,7 @@
 - container files + run dispatcher + gitignore + use 9931
 
 ### Fixed
+- document profile-scoped chatLanguageModels and add a workspace snippet
 - align Custom Endpoint metadata with VS Code 1.151.1
 - remove unsupported direct-endpoint setting from generated VS Code setup
 - avoid Podman network attachment on reruns with pasta runtimes

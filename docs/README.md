@@ -157,6 +157,10 @@ The setup script writes:
 - `~/.config/Code/User/chatLanguageModels.json` for the custom endpoint fallback.
 - `<workspace>/.vscode/settings.json` enables Copilot harness BYOK models.
 
+`chatLanguageModels.json` is profile-scoped. VS Code 1.151.1 resolves it from the active profile's `languageModelsResource`; it does not watch `.vscode/chatLanguageModels.json` or another workspace-local drop-in file. The Agents window profile inherits the default profile's language-model resource.
+
+You may keep [chatLanguageModels.workspace-snippet.json.example](./templates/chatLanguageModels.workspace-snippet.json.example) in a project for documentation or copy operations, but VS Code will not load it automatically.
+
 The chat model uses a dummy `apiKey: "ollama"` value because Ollama ignores authentication. It is not a secret.
 
 The model visibility toggle is owned by VS Code. Open **Chat: Manage Language Models**, find **AGNT Ollama mistral**, and enable its eye icon if hidden. AGNT does not write VS Code's internal `chatModelVisibility` storage key.

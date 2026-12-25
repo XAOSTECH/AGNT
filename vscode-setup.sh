@@ -33,6 +33,7 @@ Options:
   --chat-model-name NAME
   --approval-mode ask|allow|deny
   --print-mounts
+  --print-chat-model
   --check
   --dry-run
   -h, --help
@@ -55,6 +56,7 @@ CHAT_URL="${AGNT_CHAT_URL:-}"
 APPROVAL_MODE="${AGNT_VSCODE_APPROVAL_MODE:-allow}"
 CHECK_ONLY=0
 PRINT_MOUNTS=0
+PRINT_CHAT_MODEL=0
 DRY_RUN=0
 
 in_container() {
@@ -127,6 +129,10 @@ while [[ $# -gt 0 ]]; do
             PRINT_MOUNTS=1
             shift
             ;;
+        --print-chat-model)
+            PRINT_CHAT_MODEL=1
+            shift
+            ;;
         --dry-run)
             DRY_RUN=1
             shift
@@ -174,6 +180,35 @@ if [[ "$PRINT_MOUNTS" == "1" ]]; then
   }
 }
 EOF
+    exit 0
+fi
+
+if [[ "$PRINT_CHAT_MODEL" == "1" ]]; then
+    jq -n \
+        --arg name "AGNT Ollama" \
+        --arg model "${MODEL:-mistral}" \
+        --arg model_name "${CHAT_MODEL_NAME:-AGNT Ollama mistral}" \
+        --arg url "${CHAT_URL:-http://agnt-host:11434/v1/chat/completions}" \
+        --argjson context "${CONTEXT_WINDOW:-32768}" \
+        '[
+          {
+            name:$name,
+            vendor:"customendpoint",
+            apiKey:"ollama",
+            apiType:"chat-completions",
+            models:[
+              {
+                id:$model,
+                name:$model_name,
+                url:$url,
+                toolCalling:true,
+                vision:false,
+                contextWindow:$context,
+                maxOutputTokens:4096
+              }
+            ]
+          }
+        ]'
     exit 0
 fi
 
