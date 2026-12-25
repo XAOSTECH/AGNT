@@ -26,7 +26,7 @@ Options:
   --check
   --dry-run
   --runtime llama|ollama|openai
-  --mode host|container|both|auto
+  --mode container|auto
   --agnt-dir PATH
   --workspace PATH
   --model PATH
@@ -42,7 +42,7 @@ Options:
   --replace-runtime
   --container-runtime podman|docker
   --container-image IMAGE
-  --container-profile dev-tools|ubuntu26.04|cuda|lightweight|host
+  --container-profile dev-tools|ubuntu26.04|cuda|lightweight
   --standalone-image IMAGE
   --containerfile PATH
   --cuda-base-image IMAGE
@@ -54,11 +54,9 @@ Options:
   -h, --help
 
 Examples:
-  ./install.sh --runtime llama --mode host --install-build-deps --build-llama
-  ./install.sh --runtime ollama --mode host --install-ollama
   ./install.sh --runtime llama --mode container --container-runtime podman
   ./install.sh --runtime ollama --mode container --container-runtime podman
-  ./install.sh --runtime openai --api-url http://127.0.0.1:1234/v1/chat/completions
+  ./install.sh --runtime openai --mode container --api-url http://127.0.0.1:1234/v1/chat/completions
 
 Model downloads require --pull-model for Ollama. llama.cpp GGUF files remain manual.
 EOF
@@ -90,6 +88,8 @@ CUDA_BASE_IMAGE="${AGNT_CUDA_BASE_IMAGE:-}"
 CONTEXT_MESSAGES="${AGNT_CONTEXT_MESSAGES:-80}"
 COMPACT_CONTEXT_MESSAGES="${AGNT_COMPACT_CONTEXT_MESSAGES:-40}"
 COMPACT_KEEP_MESSAGES="${AGNT_COMPACT_KEEP_MESSAGES:-12}"
+APPROVAL_MODE="${AGNT_APPROVAL_MODE:-ask}"
+MCP_ALLOW_EXEC="${AGNT_MCP_ALLOW_EXEC:-0}"
 PULL_IMAGE=0
 RECREATE_CONTAINER=0
 CONTAINER_SMOKE=0
@@ -307,7 +307,7 @@ AGNT_DIR="$(cd -- "$AGNT_DIR" 2>/dev/null && pwd -P || printf '%s' "$AGNT_DIR")"
 REPO_CONFIG="$AGNT_DIR/config.env"
 
 if [[ -z "$WORKSPACE" ]]; then
-    WORKSPACE="$(cd -- "$SCRIPT_DIR/.." 2>/dev/null && pwd -P || pwd -P)"
+    WORKSPACE="$SCRIPT_DIR"
 fi
 
 in_container() {
@@ -428,64 +428,26 @@ if [[ -z "$CONTAINER_RUNTIME" ]]; then
 fi
 
 if [[ -z "$MODE" && "$INTERACTIVE" == "1" && -t 0 ]]; then
-    if [[ -n "$CONTAINER_RUNTIME" ]] && local_image_exists "$CONTAINER_RUNTIME" "$CONTAINER_IMAGE"; then
-        echo "Select an installation mode:"
-        echo "  1) Container runner, preferred"
-        echo "  2) Host runtime"
-        read -r -p "Mode [1]: " mode_choice
-        case "${mode_choice:-1}" in
-            1)
-                MODE="container"
-                ;;
-            2)
-                MODE="host"
-                ;;
-            *)
-                MODE="container"
-                ;;
-        esac
-    else
-        echo "Select an installation mode:"
-        echo "  1) Host runtime"
-        echo "  2) Container runner"
-        read -r -p "Mode [1]: " mode_choice
-        case "${mode_choice:-1}" in
-            1)
-                MODE="host"
-                ;;
-            2)
-                MODE="container"
-                ;;
-            *)
-                MODE="host"
-                ;;
-        esac
-    fi
+    MODE="container"
 fi
 
 if [[ -z "$MODE" ]]; then
-    if [[ -n "$CONTAINER_RUNTIME" ]] && local_image_exists "$CONTAINER_RUNTIME" "$CONTAINER_IMAGE"; then
-        MODE="container"
-    else
-        MODE="host"
-    fi
+    MODE="container"
 fi
 
 case "$MODE" in
-    host | container | both | auto)
+    container | auto)
         ;;
     *)
-        echo "Unknown installation mode: $MODE" >&2
+        echo "Unsupported installation mode: $MODE" >&2
+        echo "AGNT runs inference and agent processes only in containers." >&2
+        echo "Use --mode container." >&2
         exit 2
         ;;
 esac
 
 if [[ "$MODE" == "auto" ]]; then
-    if [[ -n "$CONTAINER_RUNTIME" ]] && local_image_exists "$CONTAINER_RUNTIME" "$CONTAINER_IMAGE"; then
-        MODE="container"
-    else
-        MODE="host"
-    fi
+    MODE="container"
 fi
 
 if [[ "$MODE" == "container" || "$MODE" == "both" ]] \
@@ -495,7 +457,6 @@ if [[ "$MODE" == "container" || "$MODE" == "both" ]] \
     echo "  2) Ubuntu 26.04 standalone"
     echo "  3) CUDA standalone"
     echo "  4) Lightweight Ubuntu 26.04 standalone"
-    echo "  5) Host runtime"
     read -r -p "Container profile [1]: " container_profile_choice
     case "${container_profile_choice:-1}" in
         1)
@@ -509,9 +470,6 @@ if [[ "$MODE" == "container" || "$MODE" == "both" ]] \
             ;;
         4)
             CONTAINER_PROFILE="lightweight"
-            ;;
-        5)
-            MODE="host"
             ;;
         *)
             CONTAINER_PROFILE="dev-tools"
@@ -584,53 +542,17 @@ if [[ "$MODE" == "container" || "$MODE" == "both" ]] \
     if [[ "$INTERACTIVE" == "1" && -t 0 && "$DRY_RUN" != "1" ]]; then
         echo "The dev-tools category image is not available locally:"
         echo "  $CONTAINER_IMAGE"
-        echo "Select the fallback:"
-        echo "  1) Install dependencies and run AGNT on the host"
-        echo "  2) Create the dev-tools image with dev-control"
-        echo "  3) Cancel"
-        read -r -p "Fallback [1]: " fallback_choice
-        case "${fallback_choice:-1}" in
-            1)
-                MODE="host"
-                echo "WARNING: host mode changes host packages or services."
-                echo "Undo host build cleanup with: ./cleanup.sh --remove-host-deps --remove-mcp-config"
-                echo "Undo host llama.cpp files with: ./cleanup.sh --remove-host-build --remove-host-source"
-                echo "Undo host Ollama installation with: ./cleanup.sh --remove-host-ollama"
-                if [[ "$RUNTIME" == "llama" ]]; then
-                    read -r -p "Install host build dependencies and build llama.cpp? [Y/n]: " host_build_choice
-                    case "${host_build_choice:-Y}" in
-                        [Yy]*)
-                            INSTALL_BUILD_DEPS=1
-                            CLONE_LLAMA=1
-                            BUILD_LLAMA=1
-                            ;;
-                    esac
-                elif [[ "$RUNTIME" == "ollama" ]]; then
-                    read -r -p "Install Ollama on the host? [Y/n]: " host_ollama_choice
-                    case "${host_ollama_choice:-Y}" in
-                        [Yy]*)
-                            INSTALL_OLLAMA=1
-                            ;;
-                    esac
-                fi
-                ;;
-            2)
-                echo "Create the dev-tools image with dev-control:"
-                echo "  dc-contain --base --dev-tools --defaults"
-                echo "  dc-contain --img --dev-tools"
-                echo "Then rerun:"
-                echo "  ./install.sh --runtime $RUNTIME --mode container"
-                exit 0
-                ;;
-            *)
-                echo "Container setup cancelled."
-                exit 0
-                ;;
-        esac
+        echo "Create or reuse it with dev-control:"
+        echo "  dc contain --base --dev-tools --defaults"
+        echo "  dc contain --img --dev-tools"
+        echo "Then rerun:"
+        echo "  ./install.sh --runtime $RUNTIME --mode container"
+        exit 0
     elif [[ "$DRY_RUN" != "1" ]]; then
         echo "The dev-tools category image is not available locally: $CONTAINER_IMAGE" >&2
-        echo "Reuse or create it with dev-control, or use host fallback:" >&2
-        echo "  ./install.sh --interactive --mode host" >&2
+        echo "Create or reuse it with dev-control:" >&2
+        echo "  dc contain --base --dev-tools --defaults" >&2
+        echo "  dc contain --img --dev-tools" >&2
         exit 1
     fi
 fi
@@ -934,12 +856,12 @@ save_configuration() {
 
     mkdir -p -- "$AGNT_DIR" "$USER_CONFIG_DIR"
     {
-        printf 'export AGNT_DIR=%q\n' "$AGNT_DIR"
+        printf 'export AGNT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"\n'
         printf 'export AGNT_RUNTIME=%q\n' "$RUNTIME"
         printf 'export AGNT_MODE=%q\n' "$MODE"
-        printf 'export AGNT_WORKSPACE=%q\n' "$WORKSPACE"
+        printf 'export AGNT_WORKSPACE="$AGNT_DIR"\n'
         printf 'export AGNT_API_URL=%q\n' "$API_URL"
-        printf 'export AGNT_MODELS_DIR=%q\n' "${AGNT_MODELS_DIR:-$AGNT_DIR/models}"
+        printf 'export AGNT_MODELS_DIR="$AGNT_DIR/models"\n'
         printf 'export AGNT_MODEL=%q\n' "$MODEL"
         printf 'export AGNT_OLLAMA_MODEL=%q\n' "$OLLAMA_MODEL"
         printf 'export AGNT_CONTAINER_RUNTIME=%q\n' "$CONTAINER_RUNTIME"
@@ -951,12 +873,15 @@ save_configuration() {
         printf 'export AGNT_START_INFERENCE=%q\n' "$START_INFERENCE"
         printf 'export AGNT_PULL_MODEL=%q\n' "$PULL_MODEL"
         printf 'export AGNT_INSTALL_OLLAMA=%q\n' "$INSTALL_OLLAMA"
-        printf 'export AGNT_OLLAMA_DOWNLOAD_DIR=%q\n' "${AGNT_OLLAMA_DOWNLOAD_DIR:-$AGNT_DIR/cache/downloads/ollama}"
+        printf 'export AGNT_OLLAMA_MODELS_DIR="$AGNT_DIR/models/ollama"\n'
+        printf 'export AGNT_OLLAMA_DOWNLOAD_DIR="$AGNT_DIR/cache/downloads/ollama"\n'
         printf 'export AGNT_OLLAMA_VERSION=%q\n' "${AGNT_OLLAMA_VERSION:-}"
         printf 'export AGNT_OLLAMA_CHANNEL=%q\n' "${AGNT_OLLAMA_CHANNEL:-stable}"
         printf 'export AGNT_CONTEXT_MESSAGES=%q\n' "${CONTEXT_MESSAGES:-80}"
         printf 'export AGNT_COMPACT_CONTEXT_MESSAGES=%q\n' "${COMPACT_CONTEXT_MESSAGES:-40}"
         printf 'export AGNT_COMPACT_KEEP_MESSAGES=%q\n' "${COMPACT_KEEP_MESSAGES:-12}"
+        printf 'export AGNT_APPROVAL_MODE=%q\n' "$APPROVAL_MODE"
+        printf 'export AGNT_MCP_ALLOW_EXEC=%q\n' "$MCP_ALLOW_EXEC"
     } >"$REPO_CONFIG"
 
     cp -- "$REPO_CONFIG" "$USER_CONFIG"
@@ -1092,7 +1017,7 @@ echo "Next:"
 if [[ "$MODE" == "container" || "$MODE" == "both" ]]; then
     echo "  Container runner: agnt-host"
     echo "  Container profile: $CONTAINER_PROFILE"
-    echo "  Host CLI chat: ./agent.sh --workspace $WORKSPACE"
+    echo "  Container CLI chat: ./agent.sh --workspace $WORKSPACE"
     if [[ "$RUNTIME" == "llama" ]]; then
         echo "  Endpoint: http://127.0.0.1:9931/v1/chat/completions"
     elif [[ "$RUNTIME" == "ollama" ]]; then
@@ -1101,12 +1026,6 @@ if [[ "$MODE" == "container" || "$MODE" == "both" ]]; then
         echo "  Endpoint: $API_URL"
     fi
 else
-    if [[ "$RUNTIME" == "llama" ]]; then
-        echo "  Start llama.cpp: ./run.sh"
-    elif [[ "$RUNTIME" == "ollama" ]]; then
-        echo "  Start Ollama on the host: ollama serve"
-    else
-        echo "  Use endpoint: $API_URL"
-    fi
+    echo "  Use container mode: ./install.sh --mode container"
 fi
 echo "  Run the agent: ./agent.sh --workspace $WORKSPACE"
