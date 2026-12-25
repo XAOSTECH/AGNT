@@ -613,6 +613,10 @@ while IFS= read -r line; do
                             {name:"list_dir",description:"List a directory inside the selected workspace.",inputSchema:{type:"object",properties:{path:{type:"string"}},required:["path"]}},
                             {name:"file_read",description:"Read a text file inside the selected workspace.",inputSchema:{type:"object",properties:{path:{type:"string"}},required:["path"]}},
                             {name:"repo_map",description:"List a lightweight repository file map inside the workspace.",inputSchema:{type:"object",properties:{path:{type:"string"},limit:{type:"integer"}}}},
+                            {name:"codebase_search",description:"Search tracked and workspace code for a text pattern.",inputSchema:{type:"object",properties:{query:{type:"string"},path:{type:"string"},glob:{type:"string"},limit:{type:"integer"}},required:["query"]}},
+                            {name:"git_status",description:"Show read-only Git status for the selected workspace.",inputSchema:{type:"object",properties:{}}},
+                            {name:"git_diff",description:"Show read-only Git diff output for the selected workspace.",inputSchema:{type:"object",properties:{staged:{type:"boolean"},path:{type:"string"}}}},
+                            {name:"git_log",description:"Show recent read-only Git history for the selected workspace.",inputSchema:{type:"object",properties:{limit:{type:"integer"},path:{type:"string"}}}},
                             {name:"list_checkpoints",description:"List session-local mutation checkpoints.",inputSchema:{type:"object",properties:{}}}
                         ]
                     }
@@ -632,6 +636,10 @@ while IFS= read -r line; do
                             {name:"file_replace",description:"Replace one exact text block in an existing workspace file.",inputSchema:{type:"object",properties:{path:{type:"string"},old_text:{type:"string"},new_text:{type:"string"}},required:["path","old_text","new_text"]}},
                             {name:"sys_exec",description:"Run an allowlisted command inside the workspace.",inputSchema:{type:"object",properties:{command:{type:"string"}},required:["command"]}},
                             {name:"repo_map",description:"List a lightweight repository file map inside the workspace.",inputSchema:{type:"object",properties:{path:{type:"string"},limit:{type:"integer"}}}},
+                            {name:"codebase_search",description:"Search tracked and workspace code for a text pattern.",inputSchema:{type:"object",properties:{query:{type:"string"},path:{type:"string"},glob:{type:"string"},limit:{type:"integer"}},required:["query"]}},
+                            {name:"git_status",description:"Show read-only Git status for the selected workspace.",inputSchema:{type:"object",properties:{}}},
+                            {name:"git_diff",description:"Show read-only Git diff output for the selected workspace.",inputSchema:{type:"object",properties:{staged:{type:"boolean"},path:{type:"string"}}}},
+                            {name:"git_log",description:"Show recent read-only Git history for the selected workspace.",inputSchema:{type:"object",properties:{limit:{type:"integer"},path:{type:"string"}}}},
                             {name:"list_checkpoints",description:"List session-local mutation checkpoints.",inputSchema:{type:"object",properties:{}}},
                             {name:"restore_checkpoint",description:"Restore one session-local mutation checkpoint.",inputSchema:{type:"object",properties:{id:{type:"string"}},required:["id"]}},
                             {name:"spawn_subagent",description:"Spawn one bounded sub-agent for an independent subtask.",inputSchema:{type:"object",properties:{name:{type:"string"},task:{type:"string"}},required:["task"]}},
@@ -820,6 +828,145 @@ while IFS= read -r line; do
             else
                 send_result "$id" "ACTION DENIED BY OPERATOR."
             fi
+            ;;
+
+        codebase_search)
+            query="$(jq -r '.query // empty' <<<"$arguments")"
+            path="$(jq -r '.path // "."' <<<"$arguments")"
+            glob="$(jq -r '.glob // ""' <<<"$arguments")"
+            limit="$(jq -r '.limit // 100' <<<"$arguments")"
+            [[ -n "$query" ]] || {
+                send_error "$id" "codebase_search requires a query"
+                continue
+            }
+            [[ "$limit" =~ ^[0-9]+$ ]] || limit=100
+            ((limit >= 1)) || limit=100
+            ((limit <= 300)) || limit=300
+            resolved="$(resolve_path "$path")"
+            if ! path_is_in_workspace "$resolved"; then
+                send_result "$id" "Error: path is outside the selected workspace: $path"
+                continue
+            fi
+            if [[ ! -d "$resolved" ]]; then
+                send_result "$id" "Error: directory not found: $path"
+                continue
+            fi
+
+            search_output=""
+            search_status=0
+            scope="${resolved#"$ROOT"/}"
+            [[ -n "$scope" ]] || scope="."
+            if [[ "$scope" == "$resolved" ]]; then
+                scope="."
+            fi
+
+            if git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+                if [[ "$scope" == "." ]]; then
+                    search_output="$(timeout "${EXEC_TIMEOUT}s" git -C "$ROOT" grep -n -I -e "$query" -- 2>&1)" || search_status=$?
+                else
+                    search_output="$(timeout "${EXEC_TIMEOUT}s" git -C "$ROOT" grep -n -I -e "$query" -- "$scope" 2>&1)" || search_status=$?
+                fi
+            fi
+
+            if [[ -z "$search_output" || "$search_status" == "1" ]]; then
+                search_output=""
+                search_status=0
+                if command -v rg >/dev/null 2>&1; then
+                    rg_args=(-n --hidden --no-messages)
+                    rg_args+=(--glob '!**/.git/**' --glob '!**/node_modules/**' --glob '!**/build/**' --glob '!**/dist/**')
+                    if [[ -n "$glob" ]]; then
+                        rg_args+=(--glob "$glob")
+                    fi
+                    rg_args+=(-- "$query" "$resolved")
+                    search_output="$(timeout "${EXEC_TIMEOUT}s" rg "${rg_args[@]}" 2>&1)" || search_status=$?
+                else
+                    grep_args=(-R -n -I --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=build --exclude-dir=dist)
+                    search_output="$(timeout "${EXEC_TIMEOUT}s" grep "${grep_args[@]}" -- "$query" "$resolved" 2>&1)" || search_status=$?
+                fi
+            fi
+
+            if [[ -z "$search_output" || "$search_status" != "0" ]]; then
+                send_result "$id" "No matches found for: $query"
+                continue
+            fi
+
+            search_output="$(printf '%s\n' "$search_output" \
+                | sed "s#^$ROOT/##" \
+                | head -n "$limit")"
+            if [[ -z "$search_output" ]]; then
+                send_result "$id" "No matches found for: $query"
+            else
+                send_result "$id" "Codebase search for '$query':"$'\n'"$search_output"
+            fi
+            ;;
+
+        git_status)
+            if git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+                git_output="$(timeout "${EXEC_TIMEOUT}s" git -C "$ROOT" status --short --branch 2>&1)" || search_status=$?
+                [[ -n "$git_output" ]] || git_output="No Git status output."
+                send_result "$id" "$git_output"
+            else
+                send_result "$id" "Error: selected workspace is not a Git work tree."
+            fi
+            ;;
+
+        git_diff)
+            staged="$(jq -r '.staged // false' <<<"$arguments")"
+            path="$(jq -r '.path // ""' <<<"$arguments")"
+            if ! git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+                send_result "$id" "Error: selected workspace is not a Git work tree."
+                continue
+            fi
+
+            diff_args=(-C "$ROOT")
+            if [[ "$staged" == "true" ]]; then
+                diff_args+=(diff --cached)
+            else
+                diff_args+=(diff)
+            fi
+            if [[ -n "$path" ]]; then
+                resolved="$(resolve_path "$path")"
+                if ! path_is_in_workspace "$resolved"; then
+                    send_result "$id" "Error: path is outside the selected workspace: $path"
+                    continue
+                fi
+                rel="${resolved#"$ROOT"/}"
+                [[ "$rel" != "$resolved" ]] || rel=""
+                [[ -n "$rel" ]] && diff_args+=(-- "$rel")
+            fi
+
+            git_output="$(timeout "${EXEC_TIMEOUT}s" git "${diff_args[@]}" 2>&1)" || search_status=$?
+            git_output="$(printf '%s\n' "$git_output" | head -n 300)"
+            [[ -n "$git_output" ]] || git_output="No Git diff output."
+            send_result "$id" "$git_output"
+            ;;
+
+        git_log)
+            limit="$(jq -r '.limit // 10' <<<"$arguments")"
+            path="$(jq -r '.path // ""' <<<"$arguments")"
+            [[ "$limit" =~ ^[0-9]+$ ]] || limit=10
+            ((limit >= 1)) || limit=10
+            ((limit <= 50)) || limit=50
+            if ! git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+                send_result "$id" "Error: selected workspace is not a Git work tree."
+                continue
+            fi
+
+            log_args=(-C "$ROOT" log "-n$limit" --decorate --oneline)
+            if [[ -n "$path" ]]; then
+                resolved="$(resolve_path "$path")"
+                if ! path_is_in_workspace "$resolved"; then
+                    send_result "$id" "Error: path is outside the selected workspace: $path"
+                    continue
+                fi
+                rel="${resolved#"$ROOT"/}"
+                [[ "$rel" != "$resolved" ]] || rel=""
+                [[ -n "$rel" ]] && log_args+=(-- "$rel")
+            fi
+
+            git_output="$(timeout "${EXEC_TIMEOUT}s" git "${log_args[@]}" 2>&1)" || search_status=$?
+            [[ -n "$git_output" ]] || git_output="No Git history output."
+            send_result "$id" "$git_output"
             ;;
 
         repo_map)

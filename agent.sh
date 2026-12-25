@@ -369,10 +369,16 @@ Available tools:
 9. repo_map: {\"tool\":\"repo_map\",\"arguments\":{\"path\":\".\",\"limit\":300}}
 10. list_checkpoints: {\"tool\":\"list_checkpoints\",\"arguments\":{}}
 11. restore_checkpoint: {\"tool\":\"restore_checkpoint\",\"arguments\":{\"id\":\"checkpoint-id\"}}
+12. codebase_search: {\"tool\":\"codebase_search\",\"arguments\":{\"query\":\"symbol or text\",\"path\":\".\",\"glob\":\"*.{ts,sh}\",\"limit\":100}}
+13. git_status: {\"tool\":\"git_status\",\"arguments\":{}}
+14. git_diff: {\"tool\":\"git_diff\",\"arguments\":{\"staged\":false,\"path\":\".\"}}
+15. git_log: {\"tool\":\"git_log\",\"arguments\":{\"limit\":10,\"path\":\".\"}}
 
 Mandatory workflow:
 - Work continuously until the task is complete or blocked.
 - Inspect files before editing them.
+- Use codebase_search and repo_map to discover relevant code before broad file reading.
+- Use git_status and git_diff to verify repository state and the impact of edits.
 - Never use file_write on an existing file.
 - Use file_replace only for an exact existing text block.
 - Verify edited files after changing them.
@@ -490,6 +496,59 @@ TOOLS="$(jq -nc '[
                 properties:{
                     path:{type:"string",description:"Relative repository directory."},
                     limit:{type:"integer",description:"Maximum file entries."}
+                }
+            }
+        }
+    },
+    {
+        type:"function",
+        function:{
+            name:"codebase_search",
+            description:"Search workspace code and tracked files for a text pattern.",
+            parameters:{
+                type:"object",
+                properties:{
+                    query:{type:"string",description:"Text or regular expression to search for."},
+                    path:{type:"string",description:"Workspace-relative directory or file."},
+                    glob:{type:"string",description:"Optional file glob, for example '*.ts'."},
+                    limit:{type:"integer",description:"Maximum output lines."}
+                },
+                required:["query"]
+            }
+        }
+    },
+    {
+        type:"function",
+        function:{
+            name:"git_status",
+            description:"Show read-only Git status for the workspace.",
+            parameters:{type:"object",properties:{}}
+        }
+    },
+    {
+        type:"function",
+        function:{
+            name:"git_diff",
+            description:"Show read-only Git diff output.",
+            parameters:{
+                type:"object",
+                properties:{
+                    staged:{type:"boolean",description:"Show staged changes instead of unstaged changes."},
+                    path:{type:"string",description:"Optional workspace-relative path."}
+                }
+            }
+        }
+    },
+    {
+        type:"function",
+        function:{
+            name:"git_log",
+            description:"Show recent read-only Git history.",
+            parameters:{
+                type:"object",
+                properties:{
+                    limit:{type:"integer",description:"Maximum commit entries."},
+                    path:{type:"string",description:"Optional workspace-relative path."}
                 }
             }
         }
@@ -1042,13 +1101,13 @@ case "$COMPLEXITY" in
         fi
         ;;
     moderate)
-        TOOLS="$(jq -c '[.[]|select(.function.name|IN("list_dir","file_read","sys_exec"))]' <<<"$TOOLS")"
+        TOOLS="$(jq -c '[.[]|select(.function.name|IN("list_dir","file_read","sys_exec","codebase_search","git_status","git_diff","git_log"))]' <<<"$TOOLS")"
         MAX_ITERATIONS=5
         ;;
 esac
 
 if [[ "$AGENT_MODE" == "plan" ]]; then
-    TOOLS="$(jq -c '[.[]|select(.function.name|IN("list_dir","file_read","repo_map"))]' <<<"$TOOLS")"
+    TOOLS="$(jq -c '[.[]|select(.function.name|IN("list_dir","file_read","repo_map","codebase_search","git_status","git_diff","git_log"))]' <<<"$TOOLS")"
     MAX_ITERATIONS=10
     if [[ "$RESULT_ONLY" == "0" ]]; then
         echo -e "\033[1;34m[mode: plan | read-only tools]\033[0m"
