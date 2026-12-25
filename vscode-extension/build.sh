@@ -15,14 +15,22 @@ if ! in_container; then
     fi
     echo "[agnt-ext] proxying build into agnt-host via $RUNTIME"
     exec "$RUNTIME" exec agnt-host bash -c \
-        'cd /workspace/AGNT/vscode-extension && bash build.sh'
+        'if [[ -d /workspace/vscode-extension ]]; then
+             cd /workspace/vscode-extension
+         elif [[ -d /workspace/AGNT/vscode-extension ]]; then
+             cd /workspace/AGNT/vscode-extension
+         else
+             echo "[agnt-ext] VS Code extension source not found in the mounted workspace." >&2
+             exit 1
+         fi
+         bash build.sh'
 fi
 
 # --- running inside the container ---
 cd "$SCRIPT_DIR"
 
 echo "[agnt-ext] installing dependencies"
-npm install --quiet
+npm install
 
 echo "[agnt-ext] compiling TypeScript"
 npx tsc -p .
@@ -33,6 +41,6 @@ npx vsce package --no-dependencies --out agnt-ollama.vsix
 echo
 echo "[agnt-ext] built: $SCRIPT_DIR/agnt-ollama.vsix"
 echo
-echo "Install (from PRC devcontainer terminal):"
-echo "  code --install-extension /workspaces/PRC/AGNT/vscode-extension/agnt-ollama.vsix"
+echo "Install (from the project devcontainer terminal):"
+echo "  code --install-extension $SCRIPT_DIR/agnt-ollama.vsix"
 echo "Then: Ctrl+Shift+P → Developer: Reload Window"

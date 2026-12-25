@@ -2,6 +2,18 @@ import * as vscode from 'vscode';
 
 const VENDOR = 'agnt-ollama';
 const DEFAULT_ENDPOINT = 'http://host.containers.internal:11434';
+const ENDPOINT_SUFFIXES = ['/v1/chat/completions', '/api/chat', '/api'];
+
+function normalizeEndpoint(endpoint: string): string {
+    let normalized = endpoint.trim().replace(/\/+$/, '');
+    for (const suffix of ENDPOINT_SUFFIXES) {
+        if (normalized.endsWith(suffix)) {
+            normalized = normalized.slice(0, -suffix.length).replace(/\/+$/, '');
+            break;
+        }
+    }
+    return normalized;
+}
 
 // Extended model info carried through the provider calls.
 interface AgntModel extends vscode.LanguageModelChatInformation {
@@ -30,8 +42,9 @@ interface OllamaChunk {
 
 function resolveEndpoint(cfg?: Record<string, unknown>): string {
     const cfgUrl = cfg?.url;
-    if (typeof cfgUrl === 'string' && cfgUrl) return cfgUrl;
-    return vscode.workspace.getConfiguration('agnt.ollama').get<string>('endpoint', DEFAULT_ENDPOINT);
+    if (typeof cfgUrl === 'string' && cfgUrl) return normalizeEndpoint(cfgUrl);
+    const configured = vscode.workspace.getConfiguration('agnt.ollama').get<string>('endpoint', DEFAULT_ENDPOINT);
+    return normalizeEndpoint(configured);
 }
 
 function extractText(parts: unknown[]): string {
@@ -94,7 +107,10 @@ export function activate(context: vscode.ExtensionContext): void {
         ): Promise<AgntModel[]> {
             const endpoint = resolveEndpoint(options.configuration as Record<string, unknown> | undefined);
             const resp = await fetch(`${endpoint}/api/tags`);
-            if (!resp.ok) throw new Error(`AGNT Ollama: tags request failed with ${resp.status}`);
+            if (!resp.ok) {
+                const detail = (await resp.text()).trim();
+                throw new Error(`AGNT Ollama: tags request failed with ${resp.status}${detail ? `: ${detail.slice(0, 2000)}` : ''}`);
+            }
             const data = await resp.json() as OllamaTagsResponse;
 
             const configured = ((options.configuration as Record<string, unknown> | undefined)?.models as string[] | undefined) ?? [];
@@ -143,39 +159,47 @@ export function activate(context: vscode.ExtensionContext): void {
                 signal: abort.signal
             });
             if (!resp.ok || !resp.body) {
-                throw new Error(`AGNT Ollama: chat request failed with ${resp.status}`);
+                const detail = resp.ok ? '' : (await resp.text()).trim();
+                throw new Error(`AGNT Ollama: chat request failed with ${resp.status}${detail ? `: ${detail.slice(0, 2000)}` : ''}`);
             }
 
             const reader = resp.body.getReader();
             const decoder = new TextDecoder();
             let buf = '';
+            const processLine = (line: string): boolean => {
+                if (!line.trim()) return false;
+                try {
+                    const chunk = JSON.parse(line) as OllamaChunk;
+                    for (const tc of chunk.message?.tool_calls ?? []) {
+                        progress.report(new vscode.LanguageModelToolCallPart(
+                            tc.id ?? `tc-${Math.random().toString(36).slice(2)}`,
+                            tc.function.name,
+                            tc.function.arguments
+                        ));
+                    }
+                    if (chunk.message?.content) {
+                        progress.report(new vscode.LanguageModelTextPart(chunk.message.content));
+                    }
+                    return chunk.done === true;
+                } catch {
+                    return false;
+                }
+            };
 
             while (true) {
                 const { done, value } = await reader.read();
-                if (done) break;
+                if (done) {
+                    buf += decoder.decode();
+                    if (buf.trim() && processLine(buf)) return;
+                    break;
+                }
                 buf += decoder.decode(value, { stream: true });
 
-                const lines = buf.split('\n');
+                const lines = buf.split(/\r?\n/);
                 buf = lines.pop() ?? '';
 
                 for (const line of lines) {
-                    if (!line.trim()) continue;
-                    try {
-                        const chunk = JSON.parse(line) as OllamaChunk;
-                        for (const tc of chunk.message?.tool_calls ?? []) {
-                            progress.report(new vscode.LanguageModelToolCallPart(
-                                tc.id ?? `tc-${Math.random().toString(36).slice(2)}`,
-                                tc.function.name,
-                                tc.function.arguments
-                            ));
-                        }
-                        if (chunk.message?.content) {
-                            progress.report(new vscode.LanguageModelTextPart(chunk.message.content));
-                        }
-                        if (chunk.done) return;
-                    } catch {
-                        // skip malformed NDJSON lines
-                    }
+                    if (processLine(line)) return;
                 }
             }
         }
