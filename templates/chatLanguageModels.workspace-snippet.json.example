@@ -12,6 +12,7 @@
         "toolCalling": true,
         "vision": false,
         "contextWindow": 32768,
+        "editTools": ["find-replace", "multi-find-replace", "apply-patch", "code-rewrite"],
         "maxOutputTokens": 4096
       }
     ]

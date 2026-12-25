@@ -185,7 +185,8 @@ if [[ "$PRINT_MOUNTS" == "1" ]]; then
   "customizations": {
     "vscode": {
       "settings": {
-        "chat.agentHost.byokModels.enabled": true
+        "chat.agentHost.byokModels.enabled": true,
+        "chat.agentHost.byokModels.directEndpoints.enabled": true
       }
     }
   }
@@ -215,6 +216,7 @@ if [[ "$PRINT_CHAT_MODEL" == "1" ]]; then
                 toolCalling:true,
                 vision:false,
                 contextWindow:$context,
+                editTools:["find-replace","multi-find-replace","apply-patch","code-rewrite"],
                 maxOutputTokens:4096
               }
             ]
@@ -290,7 +292,78 @@ if [[ ! "$CONTEXT_WINDOW" =~ ^[0-9]+$ ]] || [[ "$CONTEXT_WINDOW" -lt 1024 ]]; th
 fi
 
 if [[ -z "$CHAT_MODELS_FILE" ]]; then
-    CHAT_MODELS_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/Code/User/chatLanguageModels.json"
+    resolve_chat_models_file() {
+        local -a roots=()
+        local root=""
+        local fallback=""
+        local storage=""
+        local profile_id=""
+        local language_models_inherited=""
+
+        if [[ -n "${VSCODE_USER_DATA:-}" ]]; then
+            roots+=("$VSCODE_USER_DATA")
+        fi
+        if [[ -n "${XDG_CONFIG_HOME:-}" ]]; then
+            roots+=("$XDG_CONFIG_HOME/Code/User")
+            roots+=("$XDG_CONFIG_HOME/Code - Insiders/User")
+        fi
+        roots+=("$HOME/.vscode-server/data/User")
+        roots+=("$HOME/.vscode-server-insiders/data/User")
+        roots+=("$HOME/.config/Code/User")
+        roots+=("$HOME/.config/Code - Insiders/User")
+
+        for root in "${roots[@]}"; do
+            [[ -n "$root" ]] || continue
+            if [[ -f "$root/chatLanguageModels.json" && -z "$fallback" ]]; then
+                fallback="$root/chatLanguageModels.json"
+            fi
+
+            storage="$root/globalStorage/storage.json"
+            [[ -f "$storage" ]] || continue
+
+            profile_id="$(jq -r --arg workspace "$WORKSPACE" '
+                (.profileAssociations.workspaces // {})
+                | to_entries[]
+                | select(
+                    .key == ("file://" + $workspace)
+                    or (.key | contains($workspace))
+                )
+                | .value
+            ' "$storage" 2>/dev/null | sed -n '1p')"
+            [[ -n "$profile_id" && "$profile_id" != "null" ]] || continue
+
+            if [[ "$profile_id" == "__default__profile__" || "$profile_id" == "agents" ]]; then
+                printf '%s\n' "$root/chatLanguageModels.json"
+                return 0
+            fi
+
+            language_models_inherited="$(jq -r --arg id "$profile_id" '
+                (.userDataProfiles // [])
+                | map(
+                    select(
+                        (.location? // "") == $id
+                        or (.location? // "") == ("file://" + $id)
+                        or (((.location? // "") | split("/") | .[-1]) == $id)
+                    )
+                  )
+                | .[0].useDefaultFlags.languageModels // false
+            ' "$storage" 2>/dev/null | sed -n '1p')"
+
+            if [[ "$language_models_inherited" == "true" ]]; then
+                printf '%s\n' "$root/chatLanguageModels.json"
+            else
+                printf '%s\n' "$root/profiles/$profile_id/chatLanguageModels.json"
+            fi
+            return 0
+        done
+
+        if [[ -n "$fallback" ]]; then
+            printf '%s\n' "$fallback"
+            return 0
+        fi
+        printf '%s\n' "${XDG_CONFIG_HOME:-$HOME/.config}/Code/User/chatLanguageModels.json"
+    }
+    CHAT_MODELS_FILE="$(resolve_chat_models_file)"
 fi
 
 MCP_FILE="$WORKSPACE/.mcp.json"
@@ -385,6 +458,16 @@ else
     fi
 fi
 
+case "${MODEL,,}" in
+    mistral|mistral:*|ministral*|mistral-nemo*|mistral-small*)
+        echo "Coding-agent suitability: $MODEL advertises tools, but it is not established as a strong repository-editing model."
+        echo "Prefer an agentic coding model such as devstral or qwen3-coder:30b for real multi-file edits."
+        ;;
+    devstral*|qwen2.5-coder*|qwen3-coder*|llama3.1*|llama3.2*)
+        echo "Coding-agent candidate: $MODEL advertises tools and is suitable for a VS Code agent trial."
+        ;;
+esac
+
 if [[ "$CHECK_ONLY" == "1" ]]; then
     if ! command -v jq >/dev/null 2>&1; then
         echo "vscode-setup.sh: jq is required for preflight checks." >&2
@@ -408,6 +491,7 @@ if [[ "$CHECK_ONLY" == "1" ]]; then
                 and any(.models[]?;
                     .id == $model
                     and .toolCalling == true
+                    and ((.editTools // []) | index("apply-patch") != null)
                     and ((.contextWindow // 0) > 0 or (.maxInputTokens // 0) > 0)
                     and (.maxOutputTokens // 0) > 0))
         ' "$CHAT_MODELS_FILE" >/dev/null 2>&1; then
@@ -419,6 +503,7 @@ if [[ "$CHECK_ONLY" == "1" ]]; then
     if [[ -f "$WORKSPACE_SETTINGS" ]] \
         && ! jq -e '
             ."chat.agentHost.byokModels.enabled" == true
+            and ."chat.agentHost.byokModels.directEndpoints.enabled" == true
         ' "$WORKSPACE_SETTINGS" >/dev/null 2>&1; then
         echo "vscode-setup.sh: Copilot harness BYOK settings are not enabled." >&2
         exit 1
@@ -487,6 +572,7 @@ jq -n \
             toolCalling:true,
             vision:false,
             contextWindow:$context,
+            editTools:["find-replace","multi-find-replace","apply-patch","code-rewrite"],
             maxOutputTokens:4096
           }
         ]
@@ -655,7 +741,6 @@ name: AGNT
 description: Implement and review repository work with workspace, MCP and file-editing tools
 tools: ['read', 'search', 'edit', 'execute', 'agnt/*', 'web']
 include-custom-instructions: true
-target: github-copilot
 ---
 
 Act autonomously within the available tools.
@@ -677,14 +762,14 @@ EOF
 
 WORKSPACE_SETTINGS="$WORKSPACE/.vscode/settings.json"
 merge_boolean_setting "$WORKSPACE_SETTINGS" "chat.agentHost.byokModels.enabled" "true"
-remove_setting "$WORKSPACE_SETTINGS" "chat.agentHost.byokModels.directEndpoints.enabled"
+merge_boolean_setting "$WORKSPACE_SETTINGS" "chat.agentHost.byokModels.directEndpoints.enabled" "true"
 merge_copilot_instructions "$WORKSPACE/.github/copilot-instructions.md"
 merge_custom_agent "$WORKSPACE/.github/agents/agnt.agent.md"
 
 MACHINE_SETTINGS="${VSCODE_MACHINE_SETTINGS:-$HOME/.vscode-server/data/Machine/settings.json}"
 if [[ -d "$(dirname -- "$MACHINE_SETTINGS")" ]]; then
     merge_boolean_setting "$MACHINE_SETTINGS" "chat.agentHost.byokModels.enabled" "true"
-    remove_setting "$MACHINE_SETTINGS" "chat.agentHost.byokModels.directEndpoints.enabled"
+    merge_boolean_setting "$MACHINE_SETTINGS" "chat.agentHost.byokModels.directEndpoints.enabled" "true"
 fi
 
 echo

@@ -159,8 +159,8 @@ TOOL_PAYLOAD="$(jq -nc \
     '{
         model:$model,
         messages:[
-            {role:"system",content:"Call agnt_tool_proof exactly once. Do not answer with normal text."},
-            {role:"user",content:"Use the tool to return AGNT_TOOL_OK."}
+            {role:"system",content:"Use available tools when they are appropriate. When a tool matches the task, call it instead of answering from memory."},
+            {role:"user",content:"Call agnt_tool_proof once with value AGNT_TOOL_OK."}
         ],
         tools:[
             {
@@ -179,7 +179,6 @@ TOOL_PAYLOAD="$(jq -nc \
                 }
             }
         ],
-        tool_choice:"required",
         stream:false,
         temperature:0
     }')"
@@ -194,7 +193,36 @@ if ! jq -e '
     echo "Smoke check failed: Chat Completions tool negotiation did not return the proof tool call." >&2
     exit 1
 fi
-echo "PASS: Chat Completions tool negotiation"
+
+TOOL_CALL_ID="$(jq -r '.choices[0].message.tool_calls[0].id // empty' <<<"$TOOL_BODY")"
+TOOL_CALLS="$(jq -c '.choices[0].message.tool_calls // []' <<<"$TOOL_BODY")"
+FOLLOWUP_PAYLOAD="$(jq -nc \
+    --arg model "$MODEL" \
+    --arg id "$TOOL_CALL_ID" \
+    --argjson tool_calls "$TOOL_CALLS" \
+    '{
+        model:$model,
+        messages:[
+            {role:"system",content:"A tool result has been supplied. Use it in your final answer."},
+            {role:"assistant",content:null,tool_calls:$tool_calls},
+            (
+                {role:"tool",content:"AGNT_TOOL_OK"}
+                + (if $id == "" then {} else {tool_call_id:$id} end)
+            )
+        ],
+        stream:false,
+        temperature:0
+    }')"
+FOLLOWUP_BODY="$(curl -fsS --max-time 120 \
+    -H "Content-Type: application/json" \
+    --data-binary "$FOLLOWUP_PAYLOAD" \
+    "$CHAT_URL")"
+FOLLOWUP_TEXT="$(jq -r '.choices[0].message.content // empty' <<<"$FOLLOWUP_BODY")"
+if [[ "$FOLLOWUP_TEXT" != *"AGNT_TOOL_OK"* ]]; then
+    echo "Smoke check failed: Chat Completions did not incorporate the tool result." >&2
+    exit 1
+fi
+echo "PASS: Chat Completions natural tool choice and tool-result follow-up"
 
 PROOF_REL=".tmp/agnt-mcp-write-proof-$$.txt"
 PROOF_ABS="$WORKSPACE/$PROOF_REL"

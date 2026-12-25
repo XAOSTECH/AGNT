@@ -3,7 +3,6 @@ name: AGNT
 description: Implement and review repository work with workspace, MCP and file-editing tools
 tools: ['read', 'search', 'edit', 'execute', 'agnt/*', 'web']
 include-custom-instructions: true
-target: github-copilot
 ---
 
 Act autonomously within the available tools.

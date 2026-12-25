@@ -49,6 +49,10 @@
 - container files + run dispatcher + gitignore + use 9931
 
 ### Fixed
+- resolve chat model registration against the active VS Code profile
+- enable Copilot harness direct endpoints for remote and devcontainer sessions
+- declare supported edit-tool metadata for Custom Endpoint models
+- replace forced-tool smoke payloads with natural tool choice and tool-result follow-up
 - reject Ollama models that do not advertise tool calling for VS Code agent setup
 - prove Chat Completions tool negotiation in the VS Code smoke check
 - preserve loopback Ollama endpoints while an agent is re-executed inside agnt-host

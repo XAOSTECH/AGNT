@@ -29,7 +29,8 @@
     "vscode": {
       "settings": {
         "terminal.integrated.cwd": "/workspaces/AGNT",
-        "chat.agentHost.byokModels.enabled": true
+        "chat.agentHost.byokModels.enabled": true,
+        "chat.agentHost.byokModels.directEndpoints.enabled": true
       },
       "extensions": [
         "github.copilot",

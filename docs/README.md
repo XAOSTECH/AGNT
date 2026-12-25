@@ -155,18 +155,24 @@ For a VS Code agent, the selected Ollama model must advertise the `tools` capabi
 
 Verified tool-capable Ollama examples include `mistral`, `llama3.2`, `qwen2.5-coder`, `qwen3` and `qwen3.5:4b`. The `/api/show` result is authoritative for the exact model tag in use; model documentation alone is not enough.
 
+Tool advertising and repository-editing reliability are different. `mistral` is not an established repository-editing default. Prefer an agentic coding model such as `devstral` or `qwen3-coder:30b` for real edit trials when its hardware footprint is available.
+
 The setup script writes:
 
 - `<workspace>/.mcp.json` for the workspace MCP server;
 - `<workspace>/.github/copilot-instructions.md` for workspace tool routing;
 - `<workspace>/.github/agents/agnt.agent.md` for Copilot built-in and AGNT MCP tools;
-- `~/.config/Code/User/chatLanguageModels.json` for the custom endpoint fallback;
+- the active VS Code profile's `chatLanguageModels.json` for the custom endpoint;
 - `<workspace>/.vscode/settings.json` enables Copilot harness BYOK models.
 
 `chatLanguageModels.json` is profile-scoped. VS Code 1.151.1 resolves it from the active profile's `languageModelsResource`; it does not watch `.vscode/chatLanguageModels.json` or another workspace-local drop-in file. The Agents window profile inherits the default profile's language-model resource.
 
 You may keep [chatLanguageModels.workspace-snippet.json.example](./templates/chatLanguageModels.workspace-snippet.json.example) in a project for documentation or copy operations, but VS Code will not load it automatically.
 Pass `--chat-models-file` with an exact profile `chatLanguageModels.json` path when the active VS Code profile is not the default profile.
+
+`vscode-setup.sh` resolves the active VS Code profile from workspace profile associations when available. For a named profile that does not inherit language models, it writes to `<profile-root>/profiles/<profile-id>/chatLanguageModels.json`. It writes to the default profile resource for the default and Agents-window profiles.
+
+For the Copilot harness in a devcontainer or remote session, setup enables both `chat.agentHost.byokModels.enabled` and `chat.agentHost.byokModels.directEndpoints.enabled`. The direct-endpoint setting is experimental and may not expose an HTTP endpoint that is only reachable on the remote host. For this container-to-container setup, keep the Ollama URL reachable inside the remote/container network and verify it in the Chat Debug view.
 
 The chat model uses a dummy `apiKey: "ollama"` value because Ollama ignores authentication. It is not a secret.
 
@@ -177,6 +183,7 @@ The setup script preserves existing `.github/copilot-instructions.md` and `.gith
 The generated agent exposes the VS Code `read`, `search`, `edit` and `execute` tool aliases plus the complete `agnt/*` MCP namespace. It also includes project custom instructions.
 
 The custom endpoint model is registered with `vendor: "customendpoint"`, `apiType: "chat-completions"`, `toolCalling: true`, `contextWindow` and `maxOutputTokens`. VS Code 1.151.1 derives `maxInputTokens` as `contextWindow - maxOutputTokens`; model-level `apiType` is not required.
+The model entry also declares `editTools` for VS Code edit-tool selection. This metadata does not prove that an individual model will issue correct edit calls. A coding-model trial is still required.
 VS Code's built-in `#codebase` tool belongs to the Copilot integration and is not a tool call supplied by a custom endpoint. AGNT supplies repository awareness through MCP tools such as `repo_map`, `codebase_search`, `git_status`, `git_diff`, `git_log`, `file_read` and file mutation tools. The workspace instruction file directs the model to verify repository facts with those tools.
 
 The workspace MCP file is limited to fields supported for root `.mcp.json`: local stdio entries use `type`, `command`, `args` and `env`. Tool availability comes from the MCP server's `tools/list` response; `cwd` and `tools:["*"]` are not supported in root `.mcp.json` and must not be added to new configurations.
@@ -226,7 +233,7 @@ bash AGNT/vscode-smoke.sh \
 ```
 
 The smoke script verifies the endpoint, model, MCP initialization, tool list and workspace file read. It does not start, pull or install anything.
-It also verifies Ollama `/api/show` tool capability and sends a required-function request through `/v1/chat/completions`, so the selected chat endpoint proves that it can negotiate a tool call.
+It also verifies Ollama `/api/show` tool capability and a natural two-turn Chat Completions tool call. The first turn asks the model to choose a proof tool; the second turn supplies the tool result and requires the model to incorporate it.
 
 The smoke script also proves MCP file editing:
 
@@ -237,6 +244,25 @@ The smoke script also proves MCP file editing:
 
 It verifies codebase search and read-only Git status at the same time.
 It also verifies an allowlisted official-document fetch and rejects a non-allowlisted URL.
+
+### Verify a real VS Code edit
+
+The terminal smoke is not proof that VS Code has delivered tools or that a model can edit. Use this disposable test once setup is complete:
+
+1. Reload VS Code or run **Developer: Reload Window** after setup writes the profile model.
+2. Run **Chat: Manage Language Models**, enable **AGNT Ollama mistral** in the eye control, and select the **Copilot** harness.
+3. Select the **AGNT** custom agent and start a new chat.
+4. Enable **chat.agentHost.agentDebugLog.enabled**, open **Developer: Open Agent Debug Logs**, and keep it visible.
+5. Send a read-only proof first: `Use AGNT's repository tools to find AGNT/vscode-setup.sh and report the file path and its purpose. Do not edit anything.` Inspect the Chat Debug view and confirm the request contains file/search tool definitions and the response executes a read or search tool.
+6. Send an edit proof in a throwaway file inside the workspace: `Create AGNT/.tmp/vscode-edit-proof.txt containing "proof-v1", replace it with "proof-v2", read the file back, and leave it at that state.`
+7. Inspect the tool call and tool response in Agent Debug Logs. Expand the call to confirm the exact path and arguments. Read the file again or ask the model to read it before it claims completion.
+
+Interpret the result by evidence:
+
+- If edit/search tools are absent from the Chat Debug tool definitions, fix VS Code model, profile, MCP, harness or server discovery before blaming the model.
+- If edit/search tools are present but the model only answers text, use a coding model with strong tool-calling behaviour, such as `devstral` or `qwen3-coder:30b`, and repeat with identical prompts.
+- If a tool call is emitted but not executed, inspect approval, server output and Agent Debug Logs for the actual HTTP or MCP error.
+- If the edit executes and a follow-up read confirms `proof-v2`, the model, VS Code tool routing and MCP/built-in edit paths are working.
 
 Ready-to-copy references:
 

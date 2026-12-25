@@ -29,7 +29,8 @@
   "customizations": {
     "vscode": {
       "settings": {
-        "chat.agentHost.byokModels.enabled": true
+        "chat.agentHost.byokModels.enabled": true,
+        "chat.agentHost.byokModels.directEndpoints.enabled": true
       },
       "extensions": [
         "GitHub.copilot-chat"
