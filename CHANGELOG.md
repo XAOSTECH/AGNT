@@ -1,4 +1,111 @@
 
+## [0.1.1] - 2026-12-25
+
+### Added
+- remove VSIX build dependency
+- expose tool capabilities
+- add mutation checkpoints
+- add Plan mode and repository map
+- add loopback ports and GPU passthrough
+- align devcontainer MCP templates
+- add container smoke check
+- improve Ollama provider
+- add container MCP setup preflight
+- route inference through agnt-host
+- make AGNT setup container-first
+- add local Ollama language model provider
+- add complexity pre-flight to route effort and tool set
+- add per-step elapsed time and tool argument verbosity
+- add conversation compaction
+- write chat endpoint and MCP config
+- add one-shot MCP and model setup
+- run host chat inside agnt-host
+- add standalone runner profiles
+- add all and purge modes
+- remove runtime state combinations
+- automate runtime model setup
+- support host and container runtimes
+- add dev-tools host fallback
+- remove host-only pollution
+- remove stale AGNT containers
+- add dedicated service container
+- recognise saved host config
+- reuse local dev-tools image
+- add cross platform host setup
+- spawn bounded subagents
+- add subagent session mode
+- detect Ollama runtimes
+- add Ollama host alternative
+- support runtime-neutral endpoints
+- sandbox host workspace tools
+- add persistent host sessions
+- add host llama server runner
+- adapt file_read + file_write + add  list_dir + file_append + file_replace
+- use common_fit_params + Ministral
+- set expanded token context + harden SYSTEM_PROMPT
+- internal checklist + extra tool +pass max_tokens to PAYLOAD + fix(agent+mcp_server): fix \ artefacts + use printf
+- add one-shot and agent mode + add  file_read excemption
+- container files + run dispatcher + gitignore + use 9931
+
+### Fixed
+- unify generated environment format
+- apply ShellCheck and shfmt remediation
+- support Docker and Podman aliases
+- verify loopback and GPU profile
+- reject host runtime execution
+- remove host mode from setup interfaces
+- mount selected workspace in runner
+- align package licence
+- use llama endpoint in agnt-host
+- check container inference endpoint
+- check runner container state
+- tidy setup instructions
+- harden protocol and workspace boundaries
+- translate local endpoints for containers
+- always estimate complexity; fix colours and word-boundary patterns
+- default URLs to host.containers.internal
+- bind inference port to all interfaces
+- forward model name into container re-exec
+- report Ollama 400 payload
+- preserve Ollama and session state
+- cache archive and prune stale images
+- cache runtime archive and model state
+- self-heal Ollama container setup
+- persist Ollama runtime cache
+- persist Ollama runtime state
+- avoid repeat installs and pulls
+- show container Ollama progress
+- prepare Ollama host prerequisites
+- install Ollama container prerequisites
+- reuse dev-tools host image
+- bind API ports to loopback
+- separate workspace from inference
+- launch container inference runner
+- route launchers into containers
+- support interactive sudo elevation
+- apply ShellCheck, shfmt and CodeQL remediation
+
+### Changed
+- docs(container): guide secure local AI patterns
+- docs(changelog): record container integration improvements
+- docs(readme): add container VS Code integration guide
+- refactor(project): container-first ops and per-step inference timing
+- chore(dc-init): load workflows,actions,docs
+- docs(readme): document runner and cleanup
+- docs(readme): describe Ollama prerequisites
+- docs(readme): describe dev-tools runner
+- docs(readme): guide dev-tools host setup
+- docs(readme): document container runner recovery
+- chore(deps)(deps): bump signpath/github-action-submit-signing-request
+- chore(deps)(deps): bump XAOSTECH/dev-control/.github/actions/identity
+- docs(readme): add setup test workflows
+- docs(readme): document subagent delegation
+- docs(readme): document runtime alternatives
+- docs(readme): document host local agent architecture
+- chore: pre-refactor cleanup
+- chore(workflows): update source-resolved action dependencies
+- chore(dc-init): load all templates
+- chore(gitignore): reformat + add models
 
 ## Unreleased
 
