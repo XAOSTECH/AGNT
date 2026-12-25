@@ -6,7 +6,6 @@
 - add host-neutral container configuration
 - add VS Code MCP setup preflight
 - add project devcontainer smoke check
-- add native Ollama endpoint and model provider improvements
 - add Plan and Act agent modes
 - add project instruction loading and lightweight repository maps
 - add session-local mutation checkpoints
@@ -18,12 +17,12 @@
 - harden MCP protocol and workspace path boundaries
 - bind inference ports only to loopback
 - use container ports inside the inference runner
-- align native provider licence metadata
 - reject host agent and runtime launch
+- remove the unnecessary VS Code VSIX build dependency
 
 ### Changed
 - make container mode the default and reject host runtime launch
-- prefer the native VS Code Ollama provider and retain custom endpoint fallback
+- use the VS Code custom endpoint fallback with workspace MCP
 - document project devcontainer to agnt-host integration
 
 ## [0.1.0] - 2026-12-23

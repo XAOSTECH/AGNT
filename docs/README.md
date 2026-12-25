@@ -140,23 +140,9 @@ From a project devcontainer, reach Ollama and llama.cpp through:
 - llama.cpp: `http://host.containers.internal:9931/v1/chat/completions`
 - Ollama: `http://host.containers.internal:11434/v1/chat/completions`
 
-For Docker Dev Containers, use `host.docker.internal` instead of `host.containers.internal`. The native provider tries both aliases when one is selected by configuration.
+For Docker Dev Containers, use `host.docker.internal` instead of `host.containers.internal`.
 
-AGNT does not replace or attach to VS Code's Copilot model. Use one of these integrations:
-
-1. Preferred: install the native AGNT Ollama extension.
-2. Fallback: configure a custom chat-completions endpoint.
-
-Build and install the native provider from the project devcontainer:
-
-```bash
-bash AGNT/vscode-extension/build.sh
-code --install-extension AGNT/vscode-extension/agnt-ollama.vsix
-```
-
-Then open the Command Palette and run `Developer: Reload Window`.
-
-For the custom endpoint fallback, run setup inside the project devcontainer:
+AGNT does not replace or attach to VS Code's Copilot model. It registers a custom chat-completions endpoint and workspace MCP server. Run setup inside the project devcontainer:
 
 ```bash
 bash AGNT/vscode-setup.sh \
@@ -171,6 +157,8 @@ The setup script writes:
 - `~/.config/Code/User/chatLanguageModels.json` for the custom endpoint fallback.
 
 The chat model uses a dummy `apiKey: "ollama"` value because Ollama ignores authentication. It is not a secret.
+
+No npm install, VS Code extension build or VSIX installation is required. `.mcp.json` supplies workspace tools and `chatLanguageModels.json` supplies the local chat model.
 
 Before setup or after a container rebuild, run:
 
@@ -213,7 +201,7 @@ Pulling a container image is explicit:
 
 ## Container resource passthrough
 
-The dev-tools category image is used as-is. AGNT does not add GPU flags or install host resource packages. Podman and Docker containers created from the existing dev-tools image keep the resource passthrough already configured on this host.
+The dev-tools category image is reused. AGNT adds GPU passthrough flags only when the selected NVIDIA or AMD profile is used and binds inference ports to loopback. It does not install host runtime packages.
 
 ## Dev-control and standalone container templates
 
