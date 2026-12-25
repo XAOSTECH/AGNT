@@ -140,6 +140,8 @@ From a project devcontainer, reach Ollama and llama.cpp through:
 - llama.cpp: `http://host.containers.internal:9931/v1/chat/completions`
 - Ollama: `http://host.containers.internal:11434/v1/chat/completions`
 
+For Docker Dev Containers, use `host.docker.internal` instead of `host.containers.internal`. The native provider tries both aliases when one is selected by configuration.
+
 AGNT does not replace or attach to VS Code's Copilot model. Use one of these integrations:
 
 1. Preferred: install the native AGNT Ollama extension.

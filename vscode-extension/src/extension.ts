@@ -47,6 +47,16 @@ function resolveEndpoint(cfg?: Record<string, unknown>): string {
     return normalizeEndpoint(configured);
 }
 
+function endpointCandidates(endpoint: string): string[] {
+    const candidates = [endpoint];
+    if (endpoint.includes('host.containers.internal')) {
+        candidates.push(endpoint.replace('host.containers.internal', 'host.docker.internal'));
+    } else if (endpoint.includes('host.docker.internal')) {
+        candidates.push(endpoint.replace('host.docker.internal', 'host.containers.internal'));
+    }
+    return [...new Set(candidates)];
+}
+
 function extractText(parts: unknown[]): string {
     return parts
         .filter((p): p is vscode.LanguageModelTextPart => p instanceof vscode.LanguageModelTextPart)
@@ -106,12 +116,27 @@ export function activate(context: vscode.ExtensionContext): void {
             _token: vscode.CancellationToken
         ): Promise<AgntModel[]> {
             const endpoint = resolveEndpoint(options.configuration as Record<string, unknown> | undefined);
-            const resp = await fetch(`${endpoint}/api/tags`);
-            if (!resp.ok) {
-                const detail = (await resp.text()).trim();
-                throw new Error(`AGNT Ollama: tags request failed with ${resp.status}${detail ? `: ${detail.slice(0, 2000)}` : ''}`);
+            let resolvedEndpoint = '';
+            let data: OllamaTagsResponse | undefined;
+            let lastError = '';
+            for (const candidate of endpointCandidates(endpoint)) {
+                try {
+                    const resp = await fetch(`${candidate}/api/tags`);
+                    if (!resp.ok) {
+                        const detail = (await resp.text()).trim();
+                        lastError = `${resp.status}${detail ? `: ${detail.slice(0, 2000)}` : ''}`;
+                        continue;
+                    }
+                    resolvedEndpoint = candidate;
+                    data = await resp.json() as OllamaTagsResponse;
+                    break;
+                } catch (error) {
+                    lastError = error instanceof Error ? error.message : String(error);
+                }
             }
-            const data = await resp.json() as OllamaTagsResponse;
+            if (!data || !resolvedEndpoint) {
+                throw new Error(`AGNT Ollama: tags request failed${lastError ? `: ${lastError}` : ''}`);
+            }
 
             const configured = ((options.configuration as Record<string, unknown> | undefined)?.models as string[] | undefined) ?? [];
             const models = data.models ?? [];
@@ -132,7 +157,7 @@ export function activate(context: vscode.ExtensionContext): void {
                     toolCalling: true
                 },
                 ollamaName: m.name,
-                endpoint
+                endpoint: resolvedEndpoint
             }));
         },
 

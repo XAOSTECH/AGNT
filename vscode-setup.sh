@@ -153,7 +153,23 @@ EOF
 fi
 
 if [[ -z "$CHAT_URL" ]]; then
-    CHAT_URL="http://host.containers.internal:11434/v1/chat/completions"
+    case "${AGNT_CONTAINER_RUNTIME:-}" in
+        docker)
+            CHAT_URL="http://host.docker.internal:11434/v1/chat/completions"
+            ;;
+        podman)
+            CHAT_URL="http://host.containers.internal:11434/v1/chat/completions"
+            ;;
+        *)
+            if command -v podman >/dev/null 2>&1 && ! command -v docker >/dev/null 2>&1; then
+                CHAT_URL="http://host.containers.internal:11434/v1/chat/completions"
+            elif command -v docker >/dev/null 2>&1; then
+                CHAT_URL="http://host.docker.internal:11434/v1/chat/completions"
+            else
+                CHAT_URL="http://host.containers.internal:11434/v1/chat/completions"
+            fi
+            ;;
+    esac
 fi
 
 case "$APPROVAL_MODE" in
