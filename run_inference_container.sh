@@ -792,7 +792,7 @@ else
     fi
 
     if [[ "$RUNTIME" == "llama" ]]; then
-        API_URL_IN_CONTAINER="http://127.0.0.1:${HOST_PORT}/v1/chat/completions"
+        API_URL_IN_CONTAINER="http://127.0.0.1:9931/v1/chat/completions"
     elif [[ "$RUNTIME" == "ollama" ]]; then
         API_URL_IN_CONTAINER="http://127.0.0.1:11434/v1/chat/completions"
     else
