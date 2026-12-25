@@ -1,0 +1,175 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+AGNT_DIR="${AGNT_DIR:-$SCRIPT_DIR}"
+WORKSPACE="${AGNT_WORKSPACE:-$AGNT_DIR}"
+CHAT_URL="${AGNT_CHAT_URL:-http://host.containers.internal:11434/v1/chat/completions}"
+MODEL="${AGNT_OLLAMA_MODEL:-${AGNT_MODEL_NAME:-mistral}}"
+
+usage() {
+    cat <<EOF
+Usage: vscode-smoke.sh [options]
+
+Options:
+  --workspace PATH
+  --chat-url URL
+  --model NAME
+  -h, --help
+
+Check endpoint, Ollama model, MCP protocol and workspace file access from
+inside a project devcontainer. This script does not start, pull or install
+anything.
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --workspace)
+            [[ $# -ge 2 ]] || {
+                echo "vscode-smoke.sh: --workspace requires a path" >&2
+                exit 2
+            }
+            WORKSPACE="$2"
+            shift 2
+            ;;
+        --chat-url)
+            [[ $# -ge 2 ]] || {
+                echo "vscode-smoke.sh: --chat-url requires a URL" >&2
+                exit 2
+            }
+            CHAT_URL="$2"
+            shift 2
+            ;;
+        --model)
+            [[ $# -ge 2 ]] || {
+                echo "vscode-smoke.sh: --model requires a name" >&2
+                exit 2
+            }
+            MODEL="$2"
+            shift 2
+            ;;
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "vscode-smoke.sh: unknown argument: $1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
+if [[ ! -f /.dockerenv && ! -f /run/.containerenv ]]; then
+    echo "vscode-smoke.sh: run this check inside the project devcontainer." >&2
+    exit 1
+fi
+if [[ ! -d "$WORKSPACE" ]]; then
+    echo "vscode-smoke.sh: workspace not found: $WORKSPACE" >&2
+    exit 1
+fi
+WORKSPACE="$(cd -- "$WORKSPACE" && pwd -P)"
+
+for dependency in curl jq; do
+    if ! command -v "$dependency" >/dev/null 2>&1; then
+        echo "vscode-smoke.sh: $dependency is required." >&2
+        exit 1
+    fi
+done
+
+MCP_SERVER=""
+if [[ -f /opt/agnt/mcp_server.sh ]]; then
+    MCP_SERVER="/opt/agnt/mcp_server.sh"
+elif [[ -f "$AGNT_DIR/mcp_server.sh" ]]; then
+    MCP_SERVER="$AGNT_DIR/mcp_server.sh"
+else
+    echo "vscode-smoke.sh: MCP server not found." >&2
+    exit 1
+fi
+
+TAGS_URL=""
+case "$CHAT_URL" in
+    */v1/chat/completions)
+        TAGS_URL="${CHAT_URL%/v1/chat/completions}/api/tags"
+        ;;
+    */api/chat)
+        TAGS_URL="${CHAT_URL%/api/chat}/api/tags"
+        ;;
+    *)
+        TAGS_URL="${CHAT_URL%/}/api/tags"
+        ;;
+esac
+
+echo "Workspace: $WORKSPACE"
+echo "Chat endpoint: $CHAT_URL"
+echo "Ollama model: $MODEL"
+echo "MCP server: $MCP_SERVER"
+
+TAGS_BODY="$(curl -fsS --max-time 10 "$TAGS_URL")"
+if ! jq -e --arg model "$MODEL" '
+    any(.models[]?;
+        (.name == $model)
+        or (.name | startswith($model + ":")))
+' >/dev/null <<<"$TAGS_BODY"; then
+    echo "Smoke check failed: model not present." >&2
+    exit 1
+fi
+echo "PASS: runner endpoint reachable and model present"
+
+CHAT_PAYLOAD="$(jq -nc \
+    --arg model "$MODEL" \
+    '{
+        model:$model,
+        messages:[
+            {role:"system",content:"Reply exactly: CHAT_OK"},
+            {role:"user",content:"Reply exactly: CHAT_OK"}
+        ],
+        stream:false,
+        temperature:0
+    }')"
+CHAT_BODY="$(curl -fsS --max-time 120 \
+    -H "Content-Type: application/json" \
+    --data-binary "$CHAT_PAYLOAD" \
+    "$CHAT_URL")"
+CHAT_TEXT="$(jq -r '.choices[0].message.content // .choices[0].text // empty' <<<"$CHAT_BODY")"
+if [[ -z "$CHAT_TEXT" ]]; then
+    echo "Smoke check failed: chat completion returned no text." >&2
+    exit 1
+fi
+echo "PASS: chat completion returned text"
+
+MCP_OUTPUT="$(printf '%s\n' \
+    '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-25","capabilities":{},"clientInfo":{"name":"vscode-smoke","version":"1"}}}' \
+    '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
+    '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"file_read","arguments":{"path":"agent.sh"}}}' |
+    AGNT_WORKSPACE="$WORKSPACE" \
+    AGNT_APPROVAL_MODE=allow \
+    "$MCP_SERVER")"
+
+if ! jq -e '.id == 1 and .result.serverInfo.name == "host-coder-mcp"' >/dev/null 2>&1 \
+    <<<"$(printf '%s\n' "$MCP_OUTPUT" | jq -c 'select(.id == 1)' 2>/dev/null)"; then
+    echo "Smoke check failed: MCP initialize response invalid." >&2
+    exit 1
+fi
+
+if ! jq -e \
+    '.id == 2
+        and any(.result.tools[]?; .name == "file_read")
+        and any(.result.tools[]?; .name == "list_dir")' \
+    >/dev/null 2>&1 \
+    <<<"$(printf '%s\n' "$MCP_OUTPUT" | jq -c 'select(.id == 2)' 2>/dev/null)"; then
+    echo "Smoke check failed: MCP tool list is incomplete." >&2
+    exit 1
+fi
+
+if ! jq -e \
+    '.id == 3 and (.result.content[0].text | length > 0)' \
+    >/dev/null 2>&1 \
+    <<<"$(printf '%s\n' "$MCP_OUTPUT" | jq -c 'select(.id == 3)' 2>/dev/null)"; then
+    echo "Smoke check failed: MCP workspace read failed." >&2
+    exit 1
+fi
+echo "PASS: MCP initialize, tool list and workspace read"
+echo "PASS: AGNT VS Code container smoke check"
