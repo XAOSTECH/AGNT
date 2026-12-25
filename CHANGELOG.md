@@ -48,6 +48,8 @@
 - container files + run dispatcher + gitignore + use 9931
 
 ### Fixed
+- log Ollama cache integrity and migrate legacy download caches
+- add workspace codebase search and read-only Git MCP tools
 - document profile-scoped chatLanguageModels and add a workspace snippet
 - align Custom Endpoint metadata with VS Code 1.151.1
 - remove unsupported direct-endpoint setting from generated VS Code setup
@@ -123,7 +125,6 @@
 - add explicit NVIDIA and AMD GPU passthrough profiles
 
 ### Fixed
-- log Ollama cache integrity and migrate legacy download caches
 - route llama.cpp and Ollama launchers through agnt-host
 - translate loopback endpoints for project devcontainers
 - harden MCP protocol and workspace path boundaries

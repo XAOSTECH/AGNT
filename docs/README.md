@@ -392,6 +392,39 @@ AGNT_MODEL_NAME=qwen3.5:4b \
 
 For another OpenAI-compatible local runtime, set `AGNT_RUNTIME=openai` and `AGNT_API_URL` to that runtime's chat-completions endpoint. The agent does not require a provider key for a local endpoint.
 
+## vLLM backend comparison
+
+vLLM is a high-throughput inference and serving engine. It is not a coding-agent loop, repository index or VS Code integration.
+
+The useful vLLM ideas for AGNT are:
+
+- serve models through an OpenAI-compatible Chat Completions endpoint;
+- use PagedAttention, continuous batching, prefix caching and streaming;
+- use tensor, pipeline, data and expert parallelism where the hardware supports it;
+- enable tool calling with a model-specific parser and chat template;
+- use structured outputs only where a model and serving parser support it.
+
+AGNT can use vLLM as a separate container backend while keeping MCP, workspace files, approvals and sessions inside AGNT:
+
+```bash
+./install.sh \
+    --runtime openai \
+    --mode container \
+    --api-url http://vllm:8000/v1/chat/completions
+```
+
+The vLLM container must be on the same container network as `agnt-host`, expose a Chat Completions endpoint, and use a model with working tool-call support. vLLM tool calling requires `--enable-auto-tool-choice`, a model-specific `--tool-call-parser`, and, when needed, `--chat-template`. It does not provide AGNT's workspace search or file editing.
+
+Use Ollama when the goal is the smallest local setup or a simple desktop/container model store. Use llama.cpp for a direct GGUF server and explicit CPU/GPU build control. Use vLLM when throughput, batching, tensor parallelism or structured serving features matter more than setup simplicity.
+
+Official references:
+
+- [vLLM overview](https://docs.vllm.ai/en/latest/)
+- [vLLM OpenAI-compatible server](https://docs.vllm.ai/en/latest/serving/online_serving/)
+- [vLLM tool calling](https://docs.vllm.ai/en/latest/features/tool_calling/)
+- [vLLM structured outputs](https://docs.vllm.ai/en/latest/features/structured_outputs/)
+- [vLLM Docker and container resources](https://github.com/vllm-project/vllm/tree/main/docker)
+
 ## Run the agent
 
 Run the agent from a project devcontainer that can reach `host.containers.internal:9931`.
@@ -463,6 +496,7 @@ Sub-agent delegation is model-directed. The parent remains responsible for synth
 - asks for approval before writes and shell commands by default in CLI use;
 - uses VS Code-native approval when `AGNT_APPROVAL_MODE=allow` is set by the VS Code setup;
 - exposes read-only `plan` mode with `repo_map`, `list_dir` and `file_read`;
+- exposes `codebase_search`, `git_status`, `git_diff` and `git_log` for workspace and repository awareness;
 - exposes mutation tools only in `act` mode;
 - creates session-local checkpoints before workspace writes;
 - denies shell execution when no interactive terminal is available;
