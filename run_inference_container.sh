@@ -704,12 +704,6 @@ if [[ "$CHECK_ONLY" == "1" ]]; then
                 echo "GPU profile: mismatch" >&2
                 exit 1
             fi
-            if container_is_on_network; then
-                echo "Container network: $CONTAINER_NETWORK"
-            else
-                echo "Container network: not connected" >&2
-                exit 1
-            fi
         else
             echo "Container: exists but is not running"
         fi
@@ -728,15 +722,6 @@ prune_stale_runner_storage
 
 if [[ "$DRY_RUN" != "1" ]]; then
     ensure_container_network
-
-    if container_exists && container_running && ! container_is_on_network; then
-        echo "[agnt-host] connecting to container network: $CONTAINER_NETWORK"
-        if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
-            podman network connect "$CONTAINER_NETWORK" "$CONTAINER_NAME"
-        else
-            docker network connect "$CONTAINER_NETWORK" "$CONTAINER_NAME"
-        fi
-    fi
 fi
 
 if [[ "$PULL_IMAGE" == "1" ]]; then

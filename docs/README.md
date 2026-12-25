@@ -156,13 +156,13 @@ The setup script writes:
 
 - `<workspace>/.mcp.json` for the workspace MCP server;
 - `~/.config/Code/User/chatLanguageModels.json` for the custom endpoint fallback.
-- `<workspace>/.vscode/settings.json` enables Copilot harness BYOK and direct endpoint access.
+- `<workspace>/.vscode/settings.json` enables Copilot harness BYOK models.
 
 The chat model uses a dummy `apiKey: "ollama"` value because Ollama ignores authentication. It is not a secret.
 
 No npm install, VS Code extension build or VSIX installation is required. `.mcp.json` supplies workspace tools and `chatLanguageModels.json` supplies the local chat model.
 
-The custom endpoint model is registered with `vendor: "customendpoint"`, `apiType: "chat-completions"`, `toolCalling: true`, `maxInputTokens` and `maxOutputTokens`. It does not use legacy `contextWindow` or model-level `apiType` fields.
+The custom endpoint model is registered with `vendor: "customendpoint"`, `apiType: "chat-completions"`, `toolCalling: true`, `contextWindow` and `maxOutputTokens`. VS Code 1.151.1 derives `maxInputTokens` as `contextWindow - maxOutputTokens`; model-level `apiType` is not required.
 
 For a project that does not contain the AGNT checkout, set `AGNT_DIR` on the host and add the reusable mount fragment to that project devcontainer:
 

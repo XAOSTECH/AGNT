@@ -168,8 +168,7 @@ if [[ "$PRINT_MOUNTS" == "1" ]]; then
   "customizations": {
     "vscode": {
       "settings": {
-        "chat.agentHost.byokModels.enabled": true,
-        "chat.agentHost.byokModels.directEndpoints.enabled": true
+        "chat.agentHost.byokModels.enabled": true
       }
     }
   }
@@ -282,7 +281,7 @@ if [[ "$CHECK_ONLY" == "1" ]]; then
                 and any(.models[]?;
                     .id == $model
                     and .toolCalling == true
-                    and (.maxInputTokens // 0) > 0
+                    and ((.contextWindow // 0) > 0 or (.maxInputTokens // 0) > 0)
                     and (.maxOutputTokens // 0) > 0))
         ' "$CHAT_MODELS_FILE" >/dev/null 2>&1; then
         echo "vscode-setup.sh: custom endpoint model configuration is incomplete." >&2
@@ -293,7 +292,6 @@ if [[ "$CHECK_ONLY" == "1" ]]; then
     if [[ -f "$WORKSPACE_SETTINGS" ]] \
         && ! jq -e '
             ."chat.agentHost.byokModels.enabled" == true
-            and ."chat.agentHost.byokModels.directEndpoints.enabled" == true
         ' "$WORKSPACE_SETTINGS" >/dev/null 2>&1; then
         echo "vscode-setup.sh: Copilot harness BYOK settings are not enabled." >&2
         exit 1
@@ -373,7 +371,7 @@ jq -n \
             url:$url,
             toolCalling:true,
             vision:false,
-            maxInputTokens:$context,
+            contextWindow:$context,
             maxOutputTokens:4096
           }
         ]
@@ -467,14 +465,33 @@ merge_boolean_setting() {
     fi
 }
 
+remove_setting() {
+    local settings_file="$1"
+    local setting_name="$2"
+
+    [[ -f "$settings_file" ]] || return 0
+    if ! jq -e 'type == "object"' "$settings_file" >/dev/null 2>&1; then
+        echo "vscode-setup.sh: settings file is not valid JSON: $settings_file" >&2
+        return 0
+    fi
+    if jq -e --arg name "$setting_name" 'has($name)' "$settings_file" >/dev/null 2>&1; then
+        jq -n \
+            --slurpfile current "$settings_file" \
+            --arg name "$setting_name" \
+            '$current[0] | del(.[$name])' \
+            >"$settings_file.tmp"
+        mv -- "$settings_file.tmp" "$settings_file"
+    fi
+}
+
 WORKSPACE_SETTINGS="$WORKSPACE/.vscode/settings.json"
 merge_boolean_setting "$WORKSPACE_SETTINGS" "chat.agentHost.byokModels.enabled" "true"
-merge_boolean_setting "$WORKSPACE_SETTINGS" "chat.agentHost.byokModels.directEndpoints.enabled" "true"
+remove_setting "$WORKSPACE_SETTINGS" "chat.agentHost.byokModels.directEndpoints.enabled"
 
 MACHINE_SETTINGS="${VSCODE_MACHINE_SETTINGS:-$HOME/.vscode-server/data/Machine/settings.json}"
 if [[ -d "$(dirname -- "$MACHINE_SETTINGS")" ]]; then
     merge_boolean_setting "$MACHINE_SETTINGS" "chat.agentHost.byokModels.enabled" "true"
-    merge_boolean_setting "$MACHINE_SETTINGS" "chat.agentHost.byokModels.directEndpoints.enabled" "true"
+    remove_setting "$MACHINE_SETTINGS" "chat.agentHost.byokModels.directEndpoints.enabled"
 fi
 
 echo
