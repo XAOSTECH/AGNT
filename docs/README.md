@@ -17,7 +17,7 @@
   <img alt="Maintenance" src="https://img.shields.io/maintenance/yes/2026?style=flat-square">
 </p>
 
-AGNT is a host-managed local coding-agent runner. It keeps inference, model files, prompt caches and the selected runtime on the host.
+AGNT is a host-managed checkout for a containerised local coding-agent runner. It keeps inference, model files, prompt caches and runtime state inside containers or persistent mounted state.
 
 It does not use BYOK, cloud API keys or model-provider credentials. A Hugging Face key is not required for manually downloaded GGUF files.
 
@@ -25,17 +25,16 @@ It does not use BYOK, cloud API keys or model-provider credentials. A Hugging Fa
 
 ```text
 Host
-├── devcontrol/dev-tools:latest host runner container
-├── manually downloaded llama.cpp GGUF files
-├── Ollama model store
-├── cache/runtime
-└── sessions/<session-id>
+├── Podman or Docker
+├── AGNT checkout
+├── agnt-host inference container
+└── persistent model, cache and session mounts
 
 Development container
 ├── devcontrol/dev-tools:latest
 ├── /opt/agnt/agent.sh - read-only host mount
 ├── /opt/agnt/mcp_server.sh - read-only host mount
-└── /workspaces/AGNT - workspace bind mount
+└── project workspace - bind mount
 
 llama.cpp endpoint: http://127.0.0.1:9931
 Ollama endpoint: http://127.0.0.1:11434
@@ -65,20 +64,20 @@ Workspace container
 
 ## Easy setup
 
-Run the installer without model downloads or forced container pulls:
+Run the installer in container mode without forced image pulls or model downloads:
 
 ```bash
 ./install.sh --interactive
 ```
 
-It offers host and container runner setup. Container setup creates `agnt-host` from `devcontrol/dev-tools:latest`. It does not create or manage VS Code workspaces.
+Container setup creates `agnt-host` from `devcontrol/dev-tools:latest`. It does not create or manage project devcontainers.
 
-If `devcontrol/dev-tools:latest` is missing, interactive setup offers to:
+If `devcontrol/dev-tools:latest` is missing, create or reuse it through dev-control:
 
-- create or reuse the dev-tools image through dev-control;
-- fall back to installing dependencies and running the host agent runner directly.
-
-The host fallback changes host packages or services. Undo host build cleanup with `./cleanup.sh --remove-host-deps --remove-mcp-config`, remove optional llama.cpp source/build separately, and remove host Ollama only if no longer wanted.
+```bash
+dc contain --base --dev-tools --defaults
+dc contain --img --dev-tools
+```
 
 Container setup exposes these profiles:
 
@@ -87,25 +86,10 @@ Container setup exposes these profiles:
 - `cuda` - build from an operator-selected CUDA base image;
 - `lightweight` - build a smaller Ubuntu 26.04 runner.
 
-Prepare llama.cpp on the host and repair missing build tools:
+For an existing OpenAI-compatible endpoint, keep the endpoint outside AGNT and use container mode:
 
 ```bash
-./install.sh --runtime llama --mode host \
-    --install-build-deps --clone-llama --build-llama
-```
-
-The build-dependency step installs the C/C++ compiler, CMake, Ninja and common build tools with apt, DNF, Pacman or Zypper. On Ubuntu or Debian, it fixes the reported `CMAKE_C_COMPILER` failure by installing `build-essential`.
-
-Prepare Ollama on the host:
-
-```bash
-./install.sh --runtime ollama --mode host --install-ollama
-```
-
-Configure an already-running OpenAI-compatible endpoint without provider credentials:
-
-```bash
-./install.sh --runtime openai --mode host \
+./install.sh --runtime openai --mode container \
     --api-url http://127.0.0.1:1234/v1/chat/completions
 ```
 
@@ -137,107 +121,82 @@ Use Docker instead of Podman where Docker is the available engine:
     --pull-image --recreate-container
 ```
 
-## Host CLI chat and external containers
+## Container CLI chat and VS Code
 
-When `AGNT_MODE=container`, host CLI chat runs inside `agnt-host`:
+The default `AGNT_MODE=container` starts or reuses `agnt-host`, mounts the selected project workspace at `/workspace`, and runs the agent inside the runner.
 
-```bash
-./agent.sh --workspace /home/user/PRO/AGNT
-```
-
-The host script starts or reuses `agnt-host`, mounts the selected workspace at `/workspace`, and executes `/opt/agnt/agent.sh` inside the runner. The chat process is containerised even though it is launched from the host terminal.
-
-Manual host check:
+From the project devcontainer terminal:
 
 ```bash
-AGNT_MODE=container ./agent.sh \
-    --workspace /home/user/PRO/AGNT \
-    "Reply exactly: HOST_RUNNER_OK"
-
-podman inspect agnt-host --format '{{range .Mounts}}{{println .Source "=>" .Destination}}{{end}}'
-```
-
-The mount list must include the selected workspace at `/workspace`.
-
-If the Chat Completions request returns HTTP 400, rerun with the same prompt and capture the response body:
-
-```bash
-curl -sS -i \
-    -H 'Content-Type: application/json' \
-    -d '{
-        "model": "mistral",
-        "messages": [
-            {"role":"system","content":"Reply exactly: CHAT_OK"},
-            {"role":"user","content":"Reply exactly: CHAT_OK"}
-        ],
-        "stream": false,
-        "temperature": 0.15
-    }' \
-    http://127.0.0.1:11434/v1/chat/completions
-```
-
-Do not repeat the model pull. Ollama can reuse `mistral` from `/root/.ollama`. Keep `AGNT_HOST` recreation out of the loop until the 400 response is identified.
-
-If `agnt-host` was recreated or Ollama was not installed in the new container:
-
-```bash
-./install.sh --runtime ollama --mode container \
-    --container-profile dev-tools \
-    --container-runtime podman \
-    --ollama-model mistral \
-    --install-ollama --pull-model
-```
-
-Then rerun host chat:
-
-```bash
-./agent.sh --workspace /home/user/PRO/AGNT \
+AGNT_MODE=container \
+./agent.sh --workspace "$PWD" \
     "Reply exactly: HOST_RUNNER_OK"
 ```
 
-Verify Ollama and the persistent mount:
+The mount list must contain the project workspace at `/workspace`. The inference service remains inside `agnt-host` and is published only on the container runtime's loopback.
 
-```bash
-curl -fsS http://127.0.0.1:11434/api/tags
-podman exec -u root agnt-host ollama list
-podman inspect agnt-host --format '{{range .Mounts}}{{println .Source "=>" .Destination}}{{end}}'
-```
-
-`agnt-host` is not the intended VS Code workspace. An existing or separate workspace container should keep its own VS Code session and reach the runner endpoint through `host.containers.internal`.
-
-Example:
+From a project devcontainer, reach Ollama and llama.cpp through:
 
 - llama.cpp: `http://host.containers.internal:9931/v1/chat/completions`
 - Ollama: `http://host.containers.internal:11434/v1/chat/completions`
 
-AGNT does not replace or attach to VS Code's Copilot model. The VS Code Chat provider may use a separate local OpenAI-compatible endpoint, while `/opt/agnt/mcp_server.sh` supplies workspace file and shell tools to an MCP-enabled VS Code configuration.
+AGNT does not replace or attach to VS Code's Copilot model. Use one of these integrations:
 
-For a one-shot VS Code setup, run:
+1. Preferred: install the native AGNT Ollama extension.
+2. Fallback: configure a custom chat-completions endpoint.
+
+Build and install the native provider from the project devcontainer:
 
 ```bash
-./vscode-setup.sh \
-    --workspace /workspaces/AGNT \
+bash AGNT/vscode-extension/build.sh
+code --install-extension AGNT/vscode-extension/agnt-ollama.vsix
+```
+
+Then open the Command Palette and run `Developer: Reload Window`.
+
+For the custom endpoint fallback, run setup inside the project devcontainer:
+
+```bash
+bash AGNT/vscode-setup.sh \
+    --workspace "$PWD" \
     --chat-url http://host.containers.internal:11434/v1/chat/completions \
     --model mistral
 ```
 
-On the host rather than inside a container, omit `--chat-url` to use `http://127.0.0.1:11434/v1/chat/completions`.
+The setup script writes:
 
-The script writes:
+- `<workspace>/.mcp.json` for the workspace MCP server;
+- `~/.config/Code/User/chatLanguageModels.json` for the custom endpoint fallback.
 
-- `<workspace>/.mcp.json` for the native workspace MCP server
-- `~/.config/Code/User/chatLanguageModels.json` for the Custom Endpoint model
+The chat model uses a dummy `apiKey: "ollama"` value because Ollama ignores authentication. It is not a secret.
 
-The chat model uses a dummy `apiKey: "ollama"` value. Ollama ignores authentication; no secret or provider key is used.
+Before setup or after a container rebuild, run:
+
+```bash
+bash AGNT/vscode-setup.sh \
+    --workspace "$PWD" \
+    --chat-url http://host.containers.internal:11434/v1/chat/completions \
+    --model mistral \
+    --check
+```
+
+For a full read-only smoke check, run:
+
+```bash
+bash AGNT/vscode-smoke.sh \
+    --workspace "$PWD" \
+    --chat-url http://host.containers.internal:11434/v1/chat/completions \
+    --model mistral
+```
+
+The smoke script verifies the endpoint, model, MCP initialization, tool list and workspace file read. It does not start, pull or install anything.
 
 Ready-to-copy references:
 
 - [MCP config](./templates/vscode-mcp.json.example)
 - [Chat model config](./templates/chatLanguageModels.json.example)
 
-The installer saves local configuration in `config.env` and `~/.config/agnt/config.env`. Neither file is a credential store. Model GGUF files and Ollama model downloads remain operator-controlled.
-
-Use `--check` or `--dry-run` before changing an unfamiliar host:
+Use `--check` or `--dry-run` before changing a runner:
 
 ```bash
 ./install.sh --check
@@ -378,13 +337,13 @@ Model and session deletion is explicit:
 ./cleanup.sh --remove-ollama-state
 ```
 
-Use `./install.sh --replace-runtime` when switching runtime or run style. The replacement step removes the previous AGNT containers or host runtime but leaves model and session files by default.
+Use `./install.sh --replace-runtime` when switching runtime or container profile. The replacement step removes the previous AGNT containers but leaves model and session files by default.
 
-## Host setup
+## Container setup
 
-The host keeps manually downloaded GGUF files in `models/`. The inference container mounts that directory read-only.
+The checkout keeps manually downloaded GGUF files in `models/`. The inference container mounts that directory read-only.
 
-Use `mcp-setup.sh --check` to recognise the host runtime and container image. It does not clone AGNT, clone llama.cpp or download models.
+Use `mcp-setup.sh --check` to recognise the checkout and container runtime. It does not clone AGNT, clone llama.cpp or download models.
 
 Optional host llama.cpp source is not required for containerised inference. It can be removed after the container runner is verified.
 
@@ -416,9 +375,9 @@ Useful environment overrides:
 
 ## Ollama alternative
 
-Ollama is a redundant inference runtime and does not depend on a llama.cpp checkout. Container mode installs Ollama inside `agnt-host`; host mode installs Ollama on the host.
+Ollama is a redundant inference runtime and does not depend on a llama.cpp checkout. Container mode installs Ollama inside `agnt-host` only.
 
-The installer detects missing `curl` and `zstd` prerequisites. Host mode installs them through the host package manager. Container mode installs them inside `agnt-host` without changing the host.
+The installer detects missing `curl` and `zstd` prerequisites inside `agnt-host` and does not change the host package manager.
 
 Container setup shows each stage with an `[agnt-host]` prefix: dependency checks, package installation, Ollama binary verification, service startup and model pull.
 
@@ -434,14 +393,6 @@ Start or reuse the runner without recreating it:
 ./run_inference_container.sh ollama
 ```
 
-Host mode:
-
-```bash
-./install.sh --runtime ollama --mode host \
-    --install-ollama --ollama-model mistral --pull-model
-./run_ollama.sh
-```
-
 Ollama model pulls require `--pull-model`; this script does not guess or download credentials or provider keys.
 
 Model cache state is mounted at `AGNT_MODELS_DIR/ollama` and appears inside the runner at `/root/.ollama`. An existing model is detected with `ollama show`; it is not downloaded again. Interrupted pulls leave resumable Ollama blob state in that directory.
@@ -453,19 +404,19 @@ Select Ollama from the agent with:
 
 ```bash
 AGNT_RUNTIME=ollama \
-AGNT_API_URL=http://127.0.0.1:11434/v1/chat/completions \
+AGNT_API_URL=http://host.containers.internal:11434/v1/chat/completions \
 AGNT_MODEL_NAME=qwen3.5:4b \
-./agent.sh --workspace /path/to/project --session project "Implement the next task."
+./agent.sh --workspace "$PWD" --session project "Implement the next task."
 ```
 
 For another OpenAI-compatible local runtime, set `AGNT_RUNTIME=openai` and `AGNT_API_URL` to that runtime's chat-completions endpoint. The agent does not require a provider key for a local endpoint.
 
 ## Run the agent
 
-Run the agent on the host or from a container that can reach `host.containers.internal:9931`.
+Run the agent from a project devcontainer that can reach `host.containers.internal:9931`.
 
 ```bash
-./agent.sh --workspace /workspaces/AGNT --session AGNT "Improve the local agent."
+./agent.sh --workspace "$PWD" --session AGNT "Improve the local agent."
 ```
 
 The llama endpoint is the default. Set `AGNT_API_URL` explicitly to switch the endpoint, for example to `http://host.containers.internal:11434/v1/chat/completions` for Ollama.
@@ -528,7 +479,8 @@ Sub-agent delegation is model-directed. The parent remains responsible for synth
 
 - denies writes outside the workspace;
 - denies existing-file writes through `file_write`;
-- asks for approval before writes and shell commands;
+- asks for approval before writes and shell commands by default in CLI use;
+- uses VS Code-native approval when `AGNT_APPROVAL_MODE=allow` is set by the VS Code setup;
 - denies shell execution when no interactive terminal is available;
 - disables shell execution unless `AGNT_MCP_ALLOW_EXEC=1`;
 - rejects shell operators and shell expansion in `sys_exec`;
@@ -547,7 +499,7 @@ Set `AGNT_APPROVAL_MODE=allow` only when operator approval is deliberately outsi
 
 `agnt-host` reuses `devcontrol/dev-tools:latest` and publishes its inference endpoint on the host loopback. It only mounts AGNT scripts, source and model/cache state required by the selected runtime.
 
-The host CLI wrapper [agent.sh](./agent.sh) re-executes inside `agnt-host` when `AGNT_MODE=container`. It mounts the selected workspace at `/workspace`, and MCP tools operate only inside that mounted workspace.
+The container CLI wrapper [agent.sh](./agent.sh) re-executes inside `agnt-host` when `AGNT_MODE=container`. It mounts the selected workspace at `/workspace`, and MCP tools operate only inside that mounted workspace.
 
 VS Code integration is optional. The same reusable runner can operate outside VS Code, so Copilot BYOK or provider configuration is not part of AGNT.
 
@@ -555,12 +507,10 @@ VS Code integration is optional. The same reusable runner can operate outside VS
 
 Runtime model loading, container reachability and benchmark tests belong to the operator environment.
 
-Check the host runtime:
+Check setup recognition without starting or installing anything:
 
 ```bash
 ./mcp-setup.sh --check
-curl -fsS http://127.0.0.1:9931/health
-curl -fsS http://127.0.0.1:11434/api/tags
 ```
 
 Check the dev-tools host runner:
@@ -571,7 +521,16 @@ Check the dev-tools host runner:
 podman ps --filter name=agnt-host
 ```
 
-Run a keyless endpoint turn from an existing workspace or VS Code devcontainer:
+From a project devcontainer, run the complete VS Code smoke check:
+
+```bash
+bash AGNT/vscode-smoke.sh \
+    --workspace "$PWD" \
+    --chat-url http://host.containers.internal:11434/v1/chat/completions \
+    --model mistral
+```
+
+For an agent-loop smoke test, run:
 
 ```bash
 AGNT_API_URL=http://host.containers.internal:9931/v1/chat/completions \
