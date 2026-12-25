@@ -7,13 +7,19 @@
 - add VS Code MCP setup preflight
 - add project devcontainer smoke check
 - add native Ollama endpoint and model provider improvements
+- add Plan and Act agent modes
+- add project instruction loading and lightweight repository maps
+- add session-local mutation checkpoints
+- add explicit NVIDIA and AMD GPU passthrough profiles
 
 ### Fixed
 - route llama.cpp and Ollama launchers through agnt-host
 - translate loopback endpoints for project devcontainers
 - harden MCP protocol and workspace path boundaries
+- bind inference ports only to loopback
 - use container ports inside the inference runner
 - align native provider licence metadata
+- reject host agent and runtime launch
 
 ### Changed
 - make container mode the default and reject host runtime launch

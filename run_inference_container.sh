@@ -685,7 +685,9 @@ fi
 if [[ "$DRY_RUN" == "1" ]]; then
     echo "+ reuse image: $CONTAINER_IMAGE"
     echo "+ GPU profile: $GPU_PROFILE"
-    echo "+ publish: 127.0.0.1:$HOST_PORT:$CONTAINER_PORT"
+    if [[ "$RUNTIME" == "llama" || "$RUNTIME" == "ollama" ]]; then
+        echo "+ publish: 127.0.0.1:$HOST_PORT:$CONTAINER_PORT"
+    fi
     echo "+ bind: $AGNT_DIR/agent.sh:/opt/agnt/agent.sh:ro"
     echo "+ bind: $AGNT_DIR/mcp_server.sh:/opt/agnt/mcp_server.sh:ro"
     echo "+ bind: $SESSIONS_DIR:/opt/agnt/sessions:rw"

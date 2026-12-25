@@ -44,9 +44,9 @@ Container Ollama endpoint: http://host.containers.internal:11434
 
 llama.cpp and Ollama both serve OpenAI-compatible chat-completions endpoints. Agent iteration happens in `agent.sh`; an inference endpoint has no agent loop of its own. MCP tools and file operations are handled by `mcp_server.sh`.
 
-## Dev-tools host runner
+## AGNT inference container
 
-AGNT reuses `devcontrol/dev-tools:latest` as the host runner container. The existing image supplies the shell, build tools and host resource access already present on the machine:
+AGNT reuses `devcontrol/dev-tools:latest` as the inference container. The existing image supplies the shell and build tools used by the runner:
 
 ```text
 Host
@@ -93,7 +93,7 @@ For an existing OpenAI-compatible endpoint, keep the endpoint outside AGNT and u
     --api-url http://127.0.0.1:1234/v1/chat/completions
 ```
 
-Create the llama.cpp host runner container with the dev-tools profile:
+Create the llama.cpp runner container with the dev-tools profile:
 
 ```bash
 ./install.sh --runtime llama --mode container \
@@ -102,7 +102,7 @@ Create the llama.cpp host runner container with the dev-tools profile:
     --model Ministral-8B-Instruct-2410-Q5_K_M.gguf
 ```
 
-Create the Ollama host runner container and install Ollama inside it:
+Create the Ollama runner container and install Ollama inside it:
 
 ```bash
 ./install.sh --runtime ollama --mode container \
@@ -256,75 +256,21 @@ Use or build a standalone profile explicitly:
 
 CUDA requires an operator-selected base image. AGNT does not guess or download a CUDA image tag.
 
-## Clean up the earlier runner
+## Remove runner containers
 
-Preview removal of all AGNT containers and host runtime setup:
-
-```bash
-./cleanup.sh --all --dry-run
-./cleanup.sh --all
-```
-
-`--all` retains model, session and Ollama state. Remove everything, including model/session state, with:
+Preview container removal:
 
 ```bash
-./cleanup.sh --purge --dry-run
-./cleanup.sh --purge
+./cleanup.sh --remove-agent-container --remove-inference-containers --dry-run
 ```
 
-Inspect the known AGNT containers before removal:
-
-```bash
-podman ps -a --filter name=agnt
-./cleanup.sh --dry-run
-./cleanup.sh --remove-agent-container --remove-inference-containers
-```
-
-If a host llama.cpp process was started manually, find the listener instead of killing a process name:
-
-```bash
-ss -ltnp 'sport = :9931'
-```
-
-Stop only the exact PID shown for that server, after confirming it belongs to AGNT:
-
-```bash
-./cleanup.sh --remove-host-listener <PID>
-```
-
-Remove container and host-runner pollution first with a dry-run:
-
-```bash
-./cleanup.sh --dry-run
-./cleanup.sh --remove-host-deps --remove-mcp-config --dry-run
-```
-
-Then remove only the known AGNT containers and local host configuration:
+Remove only the known AGNT containers:
 
 ```bash
 ./cleanup.sh --remove-agent-container --remove-inference-containers
-./cleanup.sh --remove-host-deps --remove-mcp-config
 ```
 
-`--remove-host-deps` removes only CMake, Ninja and pkg-config. It preserves `build-essential` and the GCC/G++ toolchain. It does not remove a host Ollama installation or model state.
-
-After containerised inference has passed, remove the old llama.cpp build and source separately:
-
-```bash
-./cleanup.sh --remove-host-build --dry-run
-./cleanup.sh --remove-host-build
-./cleanup.sh --remove-host-source --dry-run
-./cleanup.sh --remove-host-source
-```
-
-Remove a host Ollama binary and service only if Ollama is no longer needed outside AGNT:
-
-```bash
-./cleanup.sh --remove-host-ollama --dry-run
-./cleanup.sh --remove-host-ollama
-```
-
-The cleanup script never removes model GGUF files or session directories. `--remove-host-source` removes only a verified AGNT/llama.cpp Git checkout. Host Ollama model state under `~/.ollama` is also preserved.
+Model, cache and session state are retained unless explicitly removed.
 
 Model and session deletion is explicit:
 
@@ -345,7 +291,7 @@ The checkout keeps manually downloaded GGUF files in `models/`. The inference co
 
 Use `mcp-setup.sh --check` to recognise the checkout and container runtime. It does not clone AGNT, clone llama.cpp or download models.
 
-Optional host llama.cpp source is not required for containerised inference. It can be removed after the container runner is verified.
+llama.cpp source is optional for containerised inference. The container profile builds or reuses the source mount only inside `agnt-host`.
 
 ## Start the llama.cpp runner
 
@@ -372,6 +318,7 @@ Useful environment overrides:
 - `AGNT_CTX_SIZE=32768`
 - `AGNT_PARALLEL=1`
 - `AGNT_N_GPU_LAYERS=99`
+- `AGNT_GPU=auto|nvidia|amd|none`
 
 ## Ollama alternative
 
@@ -481,6 +428,9 @@ Sub-agent delegation is model-directed. The parent remains responsible for synth
 - denies existing-file writes through `file_write`;
 - asks for approval before writes and shell commands by default in CLI use;
 - uses VS Code-native approval when `AGNT_APPROVAL_MODE=allow` is set by the VS Code setup;
+- exposes read-only `plan` mode with `repo_map`, `list_dir` and `file_read`;
+- exposes mutation tools only in `act` mode;
+- creates session-local checkpoints before workspace writes;
 - denies shell execution when no interactive terminal is available;
 - disables shell execution unless `AGNT_MCP_ALLOW_EXEC=1`;
 - rejects shell operators and shell expansion in `sys_exec`;
@@ -503,6 +453,64 @@ The container CLI wrapper [agent.sh](./agent.sh) re-executes inside `agnt-host` 
 
 VS Code integration is optional. The same reusable runner can operate outside VS Code, so Copilot BYOK or provider configuration is not part of AGNT.
 
+## Container security and 2026 patterns
+
+The secure default is containment:
+
+- inference runs in `agnt-host`, not in a host Ollama or llama.cpp process;
+- published inference ports bind only to `127.0.0.1`;
+- project source is mounted read-write only at the workspace path;
+- the MCP server enforces a workspace boundary;
+- shell execution starts disabled;
+- VS Code Manual or session approvals remain the outer approval boundary;
+- mutations create session-local checkpoints that can be listed and restored;
+- Docker and Podman sockets are never mounted into `agnt-host`.
+
+Use Plan mode for repository investigation:
+
+```bash
+./agent.sh --plan --workspace "$PWD" "Analyse the codebase and propose changes."
+```
+
+Use Act mode for edits:
+
+```bash
+./agent.sh --act --workspace "$PWD" "Implement the approved change."
+```
+
+Project instructions are loaded from `.agnt/rules.md`, `AGENT.md`, `.github/AGENT.md`, or `AGENTS.md`, up to 16 KiB per file. A lightweight `repo_map` tool supplies a tracked-file map for codebase context.
+
+GPU passthrough is explicit:
+
+- NVIDIA containers use `--gpus all` for Docker or the NVIDIA CDI device for Podman;
+- AMD containers use AMD CDI devices;
+- `AGNT_GPU=none` disables GPU passthrough;
+- `AGNT_GPU=auto` detects common local NVIDIA or AMD devices;
+- Metal is not available through a Linux container. On Apple hardware, use a containerized desktop model runner or Docker Model Runner and configure AGNT with its OpenAI-compatible endpoint.
+
+Pinning is the preferred reproducibility boundary:
+
+- pin the container runtime and image digest;
+- pin Ollama or llama.cpp runtime versions;
+- pin GGUF model files with SHA-256 checksums;
+- pin VS Code extension and MCP package versions;
+- keep `--dry-run`, `--check`, smoke and loopback checks operator-visible.
+
+Useful official references:
+
+- [VS Code Language Model Chat Provider API](https://code.visualstudio.com/api/extension-guides/ai/language-model-chat-provider)
+- [VS Code agent approvals](https://code.visualstudio.com/docs/agents/run/approvals)
+- [VS Code MCP servers](https://code.visualstudio.com/docs/agent-customization/mcp-servers)
+- [Ollama Docker and tool calling](https://docs.ollama.com/docker)
+- [llama.cpp Docker and function calling](https://github.com/ggml-org/llama.cpp/blob/master/docs/docker.md)
+- [Docker MCP Gateway](https://docs.docker.com/ai/mcp-catalog-and-toolkit/mcp-gateway/)
+- [AMD Container Toolkit](https://github.com/ROCm/container-toolkit)
+- [Aider repository map](https://aider.chat/docs/repomap.html)
+
+Docker MCP Gateway is suitable only as an optional, project-specific tool tier. It should receive a narrow profile and explicit tool allowlists. Container mutation tools and host-runtime access should remain separate and approved.
+
+Continue and Roo are not maintained implementation targets: Continue is read-only/final 2.0.0 and Roo was shut down on 2026-05-15. Cline, Aider and VS Code's native APIs are useful design references rather than bundled dependencies.
+
 ## Testing
 
 Runtime model loading, container reachability and benchmark tests belong to the operator environment.
@@ -513,7 +521,7 @@ Check setup recognition without starting or installing anything:
 ./mcp-setup.sh --check
 ```
 
-Check the dev-tools host runner:
+Check the `agnt-host` runner container:
 
 ```bash
 ./run_inference_container.sh llama --check
@@ -538,7 +546,7 @@ AGNT_APPROVAL_MODE=deny \
 AGNT_ALLOW_SUBAGENTS=0 \
 ./agent.sh \
     --session container-smoke \
-    --workspace /workspaces/AGNT \
+    --workspace "$PWD" \
     --result-only \
     "Reply exactly: CONTAINER_OK"
 ```
