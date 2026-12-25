@@ -1,4 +1,25 @@
 
+
+## Unreleased
+
+### Added
+- add host-neutral container configuration
+- add VS Code MCP setup preflight
+- add project devcontainer smoke check
+- add native Ollama endpoint and model provider improvements
+
+### Fixed
+- route llama.cpp and Ollama launchers through agnt-host
+- translate loopback endpoints for project devcontainers
+- harden MCP protocol and workspace path boundaries
+- use container ports inside the inference runner
+- align native provider licence metadata
+
+### Changed
+- make container mode the default and reject host runtime launch
+- prefer the native VS Code Ollama provider and retain custom endpoint fallback
+- document project devcontainer to agnt-host integration
+
 ## [0.1.0] - 2026-12-23
 
 ### Added
