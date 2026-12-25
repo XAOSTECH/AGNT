@@ -359,11 +359,25 @@ execute_command() {
     }
 
     local arg
+    local resolved_arg=""
+    local option_value=""
     for arg in "${argv[@]:1}"; do
         case "$arg" in
             -C | --git-dir=* | --work-tree=* | -exec | -execdir | -ok | -okdir | -c)
                 echo "This command argument is not allowed: $arg"
                 return 1
+                ;;
+            -*)
+                option_value="${arg#*=}"
+                if [[ "$option_value" == /* ]]; then
+                    arg_is_in_workspace "$option_value" || {
+                        echo "Absolute path is outside the workspace: $arg"
+                        return 1
+                    }
+                elif [[ "$option_value" == .. || "$option_value" == . || "$option_value" == ../* || "$option_value" == */../* ]]; then
+                    echo "Relative path is outside the workspace: $arg"
+                    return 1
+                fi
                 ;;
             /*)
                 arg_is_in_workspace "$arg" || {
@@ -371,9 +385,16 @@ execute_command() {
                     return 1
                 }
                 ;;
-            ../* | */../* | .)
+            .. | . | ../* | */../*)
                 echo "Relative path is outside the workspace: $arg"
                 return 1
+                ;;
+            *)
+                resolved_arg="$(resolve_path "$arg")"
+                path_is_in_workspace "$resolved_arg" || {
+                    echo "Relative path is outside the workspace: $arg"
+                    return 1
+                }
                 ;;
         esac
     done
@@ -399,6 +420,10 @@ execute_command() {
 
 while IFS= read -r line; do
     [[ -n "$line" ]] || continue
+    if ! jq -e 'type == "object"' >/dev/null 2>&1 <<<"$line"; then
+        echo "Ignoring malformed JSON-RPC input." >&2
+        continue
+    fi
 
     id="$(jq -c '.id // null' <<<"$line")"
     method="$(jq -r '.method // empty' <<<"$line")"
@@ -410,7 +435,14 @@ while IFS= read -r line; do
         continue
     fi
 
-    if [[ "$method" == "notifications/initialized" ]]; then
+    if [[ "$method" == "ping" ]]; then
+        jq -nc \
+            --argjson id "$id" \
+            '{jsonrpc:"2.0",id:$id,result:{}}'
+        continue
+    fi
+
+    if [[ "$method" == "notifications/initialized" || "$method" == "notifications/cancelled" ]]; then
         continue
     fi
 
@@ -445,6 +477,10 @@ while IFS= read -r line; do
 
     tool_name="$(jq -r '.params.name // empty' <<<"$line")"
     arguments="$(jq -c '.params.arguments // {}' <<<"$line")"
+    if ! jq -e 'type == "object"' >/dev/null 2>&1 <<<"$arguments"; then
+        send_error "$id" "tools/call arguments must be a JSON object"
+        continue
+    fi
 
     case "$tool_name" in
         list_dir)
