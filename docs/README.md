@@ -137,17 +137,18 @@ The mount list must contain the project workspace at `/workspace`. The inference
 
 From a project devcontainer, reach Ollama and llama.cpp through:
 
+- private Docker/Podman network: `http://agnt-host:11434/v1/chat/completions`
 - llama.cpp: `http://host.containers.internal:9931/v1/chat/completions`
 - Ollama: `http://host.containers.internal:11434/v1/chat/completions`
 
-For Docker Dev Containers, use `host.docker.internal` instead of `host.containers.internal`.
+The preferred project-container endpoint is `http://agnt-host:11434` on the shared `agnt` network. Use `host.docker.internal` or `host.containers.internal` only as host-port fallbacks.
 
 AGNT does not replace or attach to VS Code's Copilot model. It registers a custom chat-completions endpoint and workspace MCP server. Run setup inside the project devcontainer:
 
 ```bash
 bash AGNT/vscode-setup.sh \
     --workspace "$PWD" \
-    --chat-url http://host.containers.internal:11434/v1/chat/completions \
+    --chat-url http://agnt-host:11434/v1/chat/completions \
     --model mistral
 ```
 
@@ -155,10 +156,38 @@ The setup script writes:
 
 - `<workspace>/.mcp.json` for the workspace MCP server;
 - `~/.config/Code/User/chatLanguageModels.json` for the custom endpoint fallback.
+- `<workspace>/.vscode/settings.json` enables Copilot harness BYOK and direct endpoint access.
 
 The chat model uses a dummy `apiKey: "ollama"` value because Ollama ignores authentication. It is not a secret.
 
 No npm install, VS Code extension build or VSIX installation is required. `.mcp.json` supplies workspace tools and `chatLanguageModels.json` supplies the local chat model.
+
+The custom endpoint model is registered with `vendor: "customendpoint"`, `apiType: "chat-completions"`, `toolCalling: true`, `maxInputTokens` and `maxOutputTokens`. It does not use legacy `contextWindow` or model-level `apiType` fields.
+
+For a project that does not contain the AGNT checkout, set `AGNT_DIR` on the host and add the reusable mount fragment to that project devcontainer:
+
+```bash
+export AGNT_DIR=/absolute/path/to/AGNT
+bash "$AGNT_DIR/vscode-setup.sh" --print-mounts
+```
+
+The mount fragment bind-mounts only these AGNT files:
+
+- `agent.sh`
+- `mcp_server.sh`
+- `vscode-setup.sh`
+- `sessions`
+
+It does not mount the AGNT checkout or project repository wholesale. The target project container can then run:
+
+```bash
+bash /opt/agnt/vscode-setup.sh \
+    --workspace "$PWD" \
+    --chat-url http://agnt-host:11434/v1/chat/completions \
+    --model mistral
+```
+
+Ready reference: [project devcontainer template](./templates/project-devcontainer.json.example).
 
 Before setup or after a container rebuild, run:
 
