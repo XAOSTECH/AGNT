@@ -9,9 +9,14 @@
         "/opt/agnt/mcp_server.sh"
       ],
       "env": {
+        "AGNT_DIR": "/opt/agnt",
         "AGNT_WORKSPACE": "/workspaces/AGNT",
-        "AGNT_APPROVAL_MODE": "ask",
-        "AGNT_API_URL": "http://host.containers.internal:11434/v1/chat/completions"
+        "AGNT_APPROVAL_MODE": "allow",
+        "AGNT_MCP_ALLOW_EXEC": "0",
+        "AGNT_RUNTIME": "ollama",
+        "AGNT_API_URL": "http://host.containers.internal:11434/v1/chat/completions",
+        "AGNT_MODEL_NAME": "mistral",
+        "AGNT_OLLAMA_MODEL": "mistral"
       },
       "cwd": "/workspaces/AGNT",
       "tools": ["*"]

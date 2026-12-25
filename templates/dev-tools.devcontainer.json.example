@@ -16,7 +16,11 @@
     "AGNT_DIR": "/opt/agnt",
     "AGNT_WORKSPACE": "/workspaces/AGNT",
     "AGNT_RUNTIME": "ollama",
-    "AGNT_API_URL": "http://host.containers.internal:11434/v1/chat/completions"
+    "AGNT_API_URL": "http://host.containers.internal:11434/v1/chat/completions",
+    "AGNT_MODEL_NAME": "mistral",
+    "AGNT_OLLAMA_MODEL": "mistral",
+    "AGNT_APPROVAL_MODE": "allow",
+    "AGNT_MCP_ALLOW_EXEC": "0"
   },
   "customizations": {
     "vscode": {
