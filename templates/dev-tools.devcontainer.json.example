@@ -18,7 +18,7 @@
     "AGNT_DIR": "/opt/agnt",
     "AGNT_WORKSPACE": "/workspaces/AGNT",
     "AGNT_RUNTIME": "ollama",
-    "AGNT_API_URL": "http://agnt-host:11434/v1/chat/completions",
+    "AGNT_API_URL": "http://host.containers.internal:11434/v1/chat/completions",
     "AGNT_MODEL_NAME": "mistral",
     "AGNT_OLLAMA_MODEL": "mistral",
     "AGNT_VSCODE_APPROVAL_MODE": "allow",

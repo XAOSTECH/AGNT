@@ -160,7 +160,7 @@ if [[ "$PRINT_MOUNTS" == "1" ]]; then
   "containerEnv": {
     "AGNT_DIR": "/opt/agnt",
     "AGNT_RUNTIME": "ollama",
-    "AGNT_API_URL": "http://agnt-host:11434/v1/chat/completions",
+    "AGNT_API_URL": "http://host.containers.internal:11434/v1/chat/completions",
     "AGNT_MODEL_NAME": "mistral",
     "AGNT_OLLAMA_MODEL": "mistral",
     "AGNT_VSCODE_APPROVAL_MODE": "allow"
@@ -193,10 +193,7 @@ EOF
 fi
 
 if [[ -z "$CHAT_URL" ]]; then
-    if getent hosts agnt-host >/dev/null 2>&1; then
-        CHAT_URL="http://agnt-host:11434/v1/chat/completions"
-    else
-        case "${AGNT_CONTAINER_RUNTIME:-}" in
+    case "${AGNT_CONTAINER_RUNTIME:-}" in
         docker)
             CHAT_URL="http://host.docker.internal:11434/v1/chat/completions"
             ;;
@@ -212,8 +209,7 @@ if [[ -z "$CHAT_URL" ]]; then
                 CHAT_URL="http://host.containers.internal:11434/v1/chat/completions"
             fi
             ;;
-        esac
-    fi
+    esac
 fi
 
 case "$APPROVAL_MODE" in
@@ -382,7 +378,20 @@ if [[ -f "$CHAT_MODELS_FILE" ]]; then
     jq -n \
         --slurpfile current "$CHAT_MODELS_FILE" \
         --slurpfile agnt "$CHAT_MODELS_FILE.agnt-template" \
-        '$current[0] | map(select(.name != "AGNT Ollama")) + $agnt[0]' \
+        '$current[0]
+         | map(
+             select(
+                 .name != "AGNT Ollama"
+                 and (
+                     (.vendor != "customendpoint")
+                     or (.apiType != "messages")
+                     or (
+                         ((.name // "") != "")
+                         and ((.models // []) | all(.id != "" and .name != "" and .url != ""))
+                     )
+                 )
+             )
+         ) + $agnt[0]' \
         >"$CHAT_MODELS_FILE.tmp"
     mv -- "$CHAT_MODELS_FILE.tmp" "$CHAT_MODELS_FILE"
 else
@@ -499,3 +508,4 @@ echo "VS Code setup complete."
 echo "1. Run Developer: Reload Window."
 echo "2. Open Chat, select Manage Language Models."
 echo "3. Select AGNT Ollama -> $CHAT_MODEL_NAME."
+echo "4. If a blank custom endpoint entry appears, remove it in Manage Language Models."

@@ -137,18 +137,17 @@ The mount list must contain the project workspace at `/workspace`. The inference
 
 From a project devcontainer, reach Ollama and llama.cpp through:
 
-- private Docker/Podman network: `http://agnt-host:11434/v1/chat/completions`
 - llama.cpp: `http://host.containers.internal:9931/v1/chat/completions`
 - Ollama: `http://host.containers.internal:11434/v1/chat/completions`
 
-The preferred project-container endpoint is `http://agnt-host:11434` on the shared `agnt` network. Use `host.docker.internal` or `host.containers.internal` only as host-port fallbacks.
+In runtimes that support container aliases or host-gateway routing, use `host.docker.internal` or `host.containers.internal`. Do not configure `agnt-host:11434` unless the project container is on the same user-defined container network and DNS resolves that name.
 
 AGNT does not replace or attach to VS Code's Copilot model. It registers a custom chat-completions endpoint and workspace MCP server. Run setup inside the project devcontainer:
 
 ```bash
 bash AGNT/vscode-setup.sh \
     --workspace "$PWD" \
-    --chat-url http://agnt-host:11434/v1/chat/completions \
+    --chat-url http://host.containers.internal:11434/v1/chat/completions \
     --model mistral
 ```
 
@@ -185,7 +184,7 @@ It does not mount the AGNT checkout or project repository wholesale. The target 
 ```bash
 bash /opt/agnt/vscode-setup.sh \
     --workspace "$PWD" \
-    --chat-url http://agnt-host:11434/v1/chat/completions \
+    --chat-url http://host.containers.internal:11434/v1/chat/completions \
     --model mistral
 ```
 
