@@ -979,7 +979,7 @@ else
         --env AGNT_RUNTIME="$RUNTIME"
         --env AGNT_API_URL="$API_URL_IN_CONTAINER"
         --env LLAMA_API_URL="$API_URL_IN_CONTAINER"
-        --env AGNT_NETWORK="$CONTAINER_NETWORK" \
+        --env AGNT_NETWORK="$CONTAINER_NETWORK"
         --env AGNT_GPU="$GPU_PROFILE"
     )
     if [[ -n "$WORKSPACE" ]]; then
