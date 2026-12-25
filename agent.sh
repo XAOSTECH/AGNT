@@ -89,7 +89,7 @@ usage() {
     cat <<EOF
 Usage: agent.sh [options] [prompt]
 
-Run the reusable host AGNT loop against an OpenAI-compatible local endpoint.
+Run the reusable container AGNT loop against an OpenAI-compatible local endpoint.
 
 Options:
   -s, --session ID  Use a persistent session ID

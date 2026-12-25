@@ -32,7 +32,6 @@ Options:
   --model PATH
   --ollama-model NAME
   --api-url URL
-  --install-build-deps
   --clone-llama
   --update-llama
   --build-llama
@@ -71,7 +70,6 @@ OLLAMA_MODEL="${AGNT_OLLAMA_MODEL:-}"
 API_URL="${AGNT_API_URL:-}"
 API_URL_EXPLICIT=0
 JOBS="${AGNT_JOBS:-$(nproc 2>/dev/null || printf '4')}"
-INSTALL_BUILD_DEPS=0
 CLONE_LLAMA=0
 UPDATE_LLAMA=0
 BUILD_LLAMA=0
@@ -191,10 +189,6 @@ while [[ $# -gt 0 ]]; do
             API_URL="$2"
             API_URL_EXPLICIT=1
             shift 2
-            ;;
-        --install-build-deps)
-            INSTALL_BUILD_DEPS=1
-            shift
             ;;
         --clone-llama)
             CLONE_LLAMA=1
@@ -411,7 +405,7 @@ case "$RUNTIME" in
 esac
 
 if [[ "$RUNTIME" == "ollama" && -z "$OLLAMA_MODEL" && "$INTERACTIVE" == "1" && -t 0 ]]; then
-    read -r -p "Ollama model name [leave blank to use the host model store]: " ollama_model_choice
+    read -r -p "Ollama model name [leave blank to use the container model store]: " ollama_model_choice
     OLLAMA_MODEL="${ollama_model_choice:-}"
 fi
 
@@ -612,49 +606,12 @@ print_status() {
             echo "Standalone image: ${STANDALONE_IMAGE:-$CONTAINER_IMAGE}"
         fi
         if [[ "$START_INFERENCE" == "1" ]]; then
-            echo "Host runner image: $CONTAINER_IMAGE"
+            echo "Runner image: $CONTAINER_IMAGE"
         fi
     fi
 }
 
 print_status
-
-run_privileged() {
-    if [[ $(id -u) -eq 0 ]]; then
-        "$@"
-        local status=$?
-        return "$status"
-    elif ! command -v sudo >/dev/null 2>&1; then
-        echo "Root or sudo is required for host package installation." >&2
-        return 1
-    fi
-
-    local askpass="${SUDO_ASKPASS:-}"
-    if [[ -z "$askpass" ]]; then
-        local candidate
-        for candidate in \
-            /usr/bin/ssh-askpass \
-            /usr/bin/ssh-askpass-gnome \
-            /usr/bin/ksshaskpass \
-            /usr/bin/lxqt-openssh-askpass \
-            /usr/libexec/openssh/ssh-askpass; do
-            if [[ -x "$candidate" ]]; then
-                askpass="$candidate"
-                break
-            fi
-        done
-    fi
-
-    if [[ -n "$askpass" && -x "$askpass" ]]; then
-        SUDO_ASKPASS="$askpass" sudo -A "$@"
-    elif [[ -t 0 ]]; then
-        sudo "$@"
-    else
-        echo "Host package installation requires an interactive terminal or an askpass program." >&2
-        echo "Run this command in a host terminal, or set SUDO_ASKPASS to an executable askpass program." >&2
-        return 1
-    fi
-}
 
 replace_previous_runtime() {
     if [[ "$REPLACE_RUNTIME" != "1" ]]; then
@@ -662,202 +619,13 @@ replace_previous_runtime() {
     fi
 
     echo "Replacing the previous AGNT runtime setup."
-    local -a cleanup_args=()
-
-    if [[ "$PREVIOUS_MODE" == "container" || "$PREVIOUS_MODE" == "both" || "$MODE" == "container" || "$MODE" == "both" ]]; then
-        cleanup_args+=(--remove-agent-container --remove-inference-containers)
-    fi
-
-    if [[ "$PREVIOUS_RUNTIME" == "llama" && "$PREVIOUS_MODE" == "host" ]]; then
-        cleanup_args+=(--remove-host-build --remove-host-source --remove-host-deps)
-    elif [[ "$PREVIOUS_RUNTIME" == "ollama" && "$PREVIOUS_MODE" == "host" ]]; then
-        cleanup_args+=(--remove-host-ollama)
-    fi
+    local -a cleanup_args=(--remove-agent-container --remove-inference-containers)
 
     if [[ "$DRY_RUN" == "1" ]]; then
         cleanup_args+=(--dry-run)
     fi
 
     "$SCRIPT_DIR/cleanup.sh" "${cleanup_args[@]}"
-
-    if [[ "$PREVIOUS_RUNTIME" == "llama" && "$PREVIOUS_MODE" == "host" ]] \
-        && command -v ss >/dev/null 2>&1; then
-        local pid
-        mapfile -t listener_pids < <(
-            ss -ltnp 'sport = :9931' 2>/dev/null \
-                | sed -n 's/.*pid=\([0-9][0-9]*\).*/\1/p' \
-                | sort -u
-        )
-        for pid in "${listener_pids[@]}"; do
-            if [[ "$DRY_RUN" == "1" ]]; then
-                "$SCRIPT_DIR/cleanup.sh" --remove-host-listener "$pid" --dry-run
-            else
-                "$SCRIPT_DIR/cleanup.sh" --remove-host-listener "$pid"
-            fi
-        done
-    fi
-}
-
-install_build_dependencies() {
-    if in_container; then
-        if [[ "$DRY_RUN" == "1" ]]; then
-            echo "+ dry-run: host build dependencies would be installed"
-            return 0
-        fi
-        echo "Refusing host package installation from inside a container." >&2
-        echo "Install build tools in a host shell or select container mode." >&2
-        return 1
-    fi
-
-    local packages=()
-    if command -v apt-get >/dev/null 2>&1; then
-        packages=(build-essential cmake ninja-build pkg-config curl git jq)
-        if [[ "$DRY_RUN" == "1" ]]; then
-            echo "+ apt-get update"
-            echo "+ apt-get install -y ${packages[*]}"
-            return 0
-        fi
-        run_privileged apt-get update
-        run_privileged apt-get install -y "${packages[@]}"
-    elif command -v dnf >/dev/null 2>&1; then
-        packages=(gcc gcc-c++ cmake ninja-build curl git jq pkgconf-pkg-config)
-        if [[ "$DRY_RUN" == "1" ]]; then
-            echo "+ dnf install -y ${packages[*]}"
-            return 0
-        fi
-        run_privileged dnf install -y "${packages[@]}"
-    elif command -v pacman >/dev/null 2>&1; then
-        packages=(base-devel cmake ninja curl git jq pkgconf)
-        if [[ "$DRY_RUN" == "1" ]]; then
-            echo "+ pacman -S --needed ${packages[*]}"
-            return 0
-        fi
-        run_privileged pacman -S --needed --noconfirm "${packages[@]}"
-    elif command -v zypper >/dev/null 2>&1; then
-        packages=(gcc gcc-c++ cmake ninja curl git jq pkg-config)
-        if [[ "$DRY_RUN" == "1" ]]; then
-            echo "+ zypper install -y ${packages[*]}"
-            return 0
-        fi
-        run_privileged zypper install -y "${packages[@]}"
-    else
-        echo "No supported host package manager was detected." >&2
-        echo "Install GCC, CMake, Ninja, curl, git and jq manually." >&2
-        return 1
-    fi
-}
-
-prepare_llama_source() {
-    local llama_dir="$AGNT_DIR/llama.cpp"
-    local llserver="$llama_dir/build/bin/llama-server"
-
-    if [[ "$DRY_RUN" == "1" ]]; then
-        if [[ ! -d "$llama_dir/.git" ]]; then
-            echo "+ git clone https://github.com/ggml-org/llama.cpp $llama_dir"
-        fi
-        echo "+ cmake -S $llama_dir -B $llama_dir/build"
-        echo "+ cmake --build $llama_dir/build --config Release --target llama-server -j $(nproc 2>/dev/null || printf '4')"
-        return 0
-    fi
-
-    if [[ ! -d "$llama_dir" ]]; then
-        if [[ "$CLONE_LLAMA" == "1" || "$BUILD_LLAMA" == "1" ]]; then
-            git clone https://github.com/ggml-org/llama.cpp "$llama_dir"
-        else
-            echo "llama.cpp source is not present at $llama_dir." >&2
-            echo "Use --clone-llama or --build-llama." >&2
-            return 1
-        fi
-    elif [[ ! -d "$llama_dir/.git" ]]; then
-        echo "Path exists but is not a llama.cpp Git checkout: $llama_dir" >&2
-        return 1
-    fi
-
-    if [[ "$UPDATE_LLAMA" == "1" ]]; then
-        git -C "$llama_dir" pull --ff-only
-    fi
-
-    if [[ "$BUILD_LLAMA" == "1" || "$REBUILD_LLAMA" == "1" || ! -x "$llserver" ]]; then
-        if ! command -v cmake >/dev/null 2>&1; then
-            echo "CMake was not found. Use --install-build-deps or install CMake in the host shell." >&2
-            return 1
-        fi
-        if ! command -v gcc >/dev/null 2>&1 && ! command -v cc >/dev/null 2>&1; then
-            echo "A C compiler was not found. Use --install-build-deps or install build-essential." >&2
-            return 1
-        fi
-
-        cmake -S "$llama_dir" -B "$llama_dir/build" -DCMAKE_BUILD_TYPE=Release
-        cmake --build "$llama_dir/build" \
-            --config Release \
-            --target llama-server \
-            -j "${JOBS:-4}"
-    fi
-
-    if [[ ! -x "$llserver" ]]; then
-        echo "llama-server was not produced at $llserver" >&2
-        return 1
-    fi
-}
-
-install_ollama() {
-    if in_container; then
-        if [[ "$DRY_RUN" == "1" ]]; then
-            echo "+ dry-run: Ollama host installer would run"
-            return 0
-        fi
-        echo "Refusing Ollama host installation from inside a container." >&2
-        return 1
-    fi
-    if command -v ollama >/dev/null 2>&1; then
-        echo "Ollama is already available: $(command -v ollama)"
-        return 0
-    fi
-    if [[ "$DRY_RUN" == "1" ]]; then
-        if ! command -v curl >/dev/null 2>&1 || ! command -v zstd >/dev/null 2>&1; then
-            if command -v apt-get >/dev/null 2>&1; then
-                echo "+ apt-get update"
-                echo "+ apt-get install -y curl zstd tar ca-certificates"
-            elif command -v dnf >/dev/null 2>&1; then
-                echo "+ dnf install -y curl zstd tar ca-certificates"
-            elif command -v pacman >/dev/null 2>&1; then
-                echo "+ pacman -S --needed --noconfirm curl zstd tar ca-certificates"
-            elif command -v zypper >/dev/null 2>&1; then
-                echo "+ zypper install -y curl zstd tar ca-certificates"
-            elif command -v apk >/dev/null 2>&1; then
-                echo "+ apk add curl zstd tar ca-certificates"
-            fi
-        fi
-        echo "+ curl -fsSL https://ollama.com/install.sh | sh"
-        return 0
-    fi
-
-    if ! command -v curl >/dev/null 2>&1 || ! command -v zstd >/dev/null 2>&1; then
-        echo "Installing Ollama host prerequisites: curl and zstd."
-        if command -v apt-get >/dev/null 2>&1; then
-            run_privileged apt-get update
-            run_privileged apt-get install -y curl zstd tar ca-certificates
-        elif command -v dnf >/dev/null 2>&1; then
-            run_privileged dnf install -y curl zstd tar ca-certificates
-        elif command -v pacman >/dev/null 2>&1; then
-            run_privileged pacman -S --needed --noconfirm curl zstd tar ca-certificates
-        elif command -v zypper >/dev/null 2>&1; then
-            run_privileged zypper install -y curl zstd tar ca-certificates
-        elif command -v apk >/dev/null 2>&1; then
-            run_privileged apk add curl zstd tar ca-certificates
-        else
-            echo "No supported package manager was detected." >&2
-            echo "Install curl and zstd, then rerun the Ollama installer." >&2
-            return 1
-        fi
-    fi
-
-    if ! command -v curl >/dev/null 2>&1 || ! command -v zstd >/dev/null 2>&1; then
-        echo "Ollama host prerequisites are still missing." >&2
-        return 1
-    fi
-
-    curl -fsSL https://ollama.com/install.sh | sh
 }
 
 save_configuration() {
@@ -935,32 +703,6 @@ if [[ "$CHECK_ONLY" == "1" ]]; then
     esac
 else
     replace_previous_runtime
-    if [[ "$MODE" == "host" || "$MODE" == "both" ]]; then
-        if [[ "$RUNTIME" == "llama" ]]; then
-            if [[ "$INSTALL_BUILD_DEPS" == "1" || "$BUILD_LLAMA" == "1" || "$REBUILD_LLAMA" == "1" || "$CLONE_LLAMA" == "1" ]]; then
-                if [[ "$INSTALL_BUILD_DEPS" == "1" ]]; then
-                    install_build_dependencies
-                fi
-                prepare_llama_source
-            fi
-        elif [[ "$RUNTIME" == "ollama" && "$INSTALL_OLLAMA" == "1" ]]; then
-            install_ollama
-            if [[ "$PULL_MODEL" == "1" && -n "$OLLAMA_MODEL" ]] && command -v ollama >/dev/null 2>&1; then
-                if ollama show "$OLLAMA_MODEL" >/dev/null 2>&1; then
-                    echo "Ollama model already present: $OLLAMA_MODEL"
-                else
-                    echo "Pulling Ollama model: $OLLAMA_MODEL"
-                    ollama pull "$OLLAMA_MODEL"
-                    if ! ollama show "$OLLAMA_MODEL" >/dev/null 2>&1; then
-                        echo "Ollama model verification failed after pull: $OLLAMA_MODEL" >&2
-                        exit 1
-                    fi
-                    echo "Ollama model verified: $OLLAMA_MODEL"
-                fi
-            fi
-        fi
-    fi
-
     if [[ "$MODE" == "container" || "$MODE" == "both" ]]; then
         if [[ -z "$CONTAINER_RUNTIME" ]]; then
             echo "No Podman or Docker executable was detected." >&2
