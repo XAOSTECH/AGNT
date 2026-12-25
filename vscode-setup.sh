@@ -146,6 +146,11 @@ done
 if [[ "$PRINT_MOUNTS" == "1" ]]; then
     cat <<EOF
 {
+  "runArgs": [
+    "--network=agnt",
+    "--add-host=host.containers.internal:host-gateway",
+    "--add-host=host.docker.internal:host-gateway"
+  ],
   "mounts": [
     "source=\${localEnv:AGNT_DIR}/agent.sh,target=/opt/agnt/agent.sh,type=bind,readonly",
     "source=\${localEnv:AGNT_DIR}/mcp_server.sh,target=/opt/agnt/mcp_server.sh,type=bind,readonly",
@@ -155,7 +160,7 @@ if [[ "$PRINT_MOUNTS" == "1" ]]; then
   "containerEnv": {
     "AGNT_DIR": "/opt/agnt",
     "AGNT_RUNTIME": "ollama",
-    "AGNT_API_URL": "http://host.containers.internal:11434/v1/chat/completions",
+    "AGNT_API_URL": "http://agnt-host:11434/v1/chat/completions",
     "AGNT_MODEL_NAME": "mistral",
     "AGNT_OLLAMA_MODEL": "mistral",
     "AGNT_VSCODE_APPROVAL_MODE": "allow"
@@ -189,7 +194,10 @@ EOF
 fi
 
 if [[ -z "$CHAT_URL" ]]; then
-    case "${AGNT_CONTAINER_RUNTIME:-}" in
+    if getent hosts agnt-host >/dev/null 2>&1; then
+        CHAT_URL="http://agnt-host:11434/v1/chat/completions"
+    else
+        case "${AGNT_CONTAINER_RUNTIME:-}" in
         docker)
             CHAT_URL="http://host.docker.internal:11434/v1/chat/completions"
             ;;
@@ -205,7 +213,8 @@ if [[ -z "$CHAT_URL" ]]; then
                 CHAT_URL="http://host.containers.internal:11434/v1/chat/completions"
             fi
             ;;
-    esac
+        esac
+    fi
 fi
 
 case "$APPROVAL_MODE" in
@@ -339,10 +348,8 @@ fi
 mkdir -p -- "$(dirname -- "$CHAT_MODELS_FILE")" "$WORKSPACE"
 
 if [[ -f "$CHAT_MODELS_FILE" ]]; then
-    cp -- "$CHAT_MODELS_FILE" "$CHAT_MODELS_FILE.bak"
     if ! jq -e 'type == "array"' "$CHAT_MODELS_FILE" >/dev/null 2>&1; then
         echo "vscode-setup.sh: existing chatLanguageModels.json is not a JSON array." >&2
-        echo "Backed up at $CHAT_MODELS_FILE.bak" >&2
         exit 1
     fi
 fi
@@ -415,10 +422,8 @@ jq -n \
     }' >"$MCP_FILE.tmp"
 
 if [[ -f "$MCP_FILE" ]]; then
-    cp -- "$MCP_FILE" "$MCP_FILE.bak"
     if ! jq -e 'type == "object"' "$MCP_FILE" >/dev/null 2>&1; then
         echo "vscode-setup.sh: existing MCP config is not a JSON object." >&2
-        echo "Backed up at $MCP_FILE.bak" >&2
         exit 1
     fi
     jq -n \
@@ -446,7 +451,6 @@ merge_boolean_setting() {
             echo "Add $setting_name=$setting_value manually." >&2
             return 0
         fi
-        cp -- "$settings_file" "$settings_file.bak"
         jq -n \
             --slurpfile current "$settings_file" \
             --arg name "$setting_name" \
