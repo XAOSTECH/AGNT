@@ -30,6 +30,7 @@ Options:
   --model NAME
   --api-url URL
   --workspace PATH
+  --gpu none|auto|nvidia|amd
   --container-runtime podman|docker
   --image IMAGE
   --pull-image
@@ -56,6 +57,7 @@ Environment:
   AGNT_MODEL               GGUF filename or Ollama model name
   AGNT_PORT                llama.cpp host port (default: 9931)
   AGNT_OLLAMA_PORT         Ollama host port (default: 11434)
+  AGNT_GPU                 none, auto, nvidia or amd
 
 The script reuses devcontrol/dev-tools:latest. It adds no resource flags.
 Image pulling and model loading remain explicit operator actions.
@@ -68,6 +70,7 @@ CONTAINER_IMAGE="${AGNT_CONTAINER_IMAGE:-devcontrol/dev-tools:latest}"
 CONTAINER_NAME="${AGNT_HOST_CONTAINER_NAME:-agnt-host}"
 MODEL="${AGNT_MODEL:-${AGNT_OLLAMA_MODEL:-}}"
 API_URL="${AGNT_API_URL:-}"
+GPU="${AGNT_GPU:-auto}"
 PULL_IMAGE=0
 INSTALL_OLLAMA=0
 PULL_MODEL=0
@@ -123,6 +126,14 @@ while [[ $# -gt 0 ]]; do
                 exit 2
             }
             WORKSPACE="$2"
+            shift 2
+            ;;
+        --gpu)
+            [[ $# -ge 2 ]] || {
+                echo "run_inference_container.sh: --gpu requires none, auto, nvidia or amd" >&2
+                exit 2
+            }
+            GPU="$2"
             shift 2
             ;;
         --container-runtime)
@@ -240,6 +251,34 @@ elif ! command -v "$CONTAINER_RUNTIME" >/dev/null 2>&1 && [[ "$DRY_RUN" != "1" ]
     exit 1
 fi
 
+case "$GPU" in
+    none | cpu)
+        GPU_PROFILE="none"
+        ;;
+    nvidia | amd)
+        GPU_PROFILE="$GPU"
+        ;;
+    auto)
+        if [[ -e /dev/nvidia0 || -e /dev/nvidiactl ]] \
+            || command -v nvidia-smi >/dev/null 2>&1; then
+            GPU_PROFILE="nvidia"
+        elif [[ -e /dev/kfd && -d /dev/dri ]]; then
+            GPU_PROFILE="amd"
+        else
+            GPU_PROFILE="none"
+        fi
+        ;;
+    metal)
+        echo "Metal GPU passthrough is unavailable in Linux containers." >&2
+        echo "Use a containerized desktop model runner as an OpenAI-compatible endpoint." >&2
+        exit 2
+        ;;
+    *)
+        echo "Unknown GPU profile: $GPU" >&2
+        exit 2
+        ;;
+esac
+
 container_exists() {
     if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
         podman container exists "$CONTAINER_NAME" >/dev/null 2>&1
@@ -280,6 +319,34 @@ workspace_mount_matches() {
     mounted_source="${mounted_source%%:*}"
     mounted_source="$(cd -- "$mounted_source" 2>/dev/null && pwd -P || printf '%s' "$mounted_source")"
     [[ "$mounted_source" == "$workspace_real" ]]
+}
+
+port_binding_is_loopback_only() {
+    [[ "$RUNTIME" == "llama" || "$RUNTIME" == "ollama" ]] || return 0
+    local bindings
+    if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
+        bindings="$(podman inspect --format '{{json .HostConfig.PortBindings}}' "$CONTAINER_NAME" 2>/dev/null || true)"
+    else
+        bindings="$(docker inspect --format '{{json .HostConfig.PortBindings}}' "$CONTAINER_NAME" 2>/dev/null || true)"
+    fi
+    [[ -n "$bindings" ]] || return 1
+    jq -e --arg port "$CONTAINER_PORT/tcp" '
+        .[$port]?
+        | type == "array"
+        and length > 0
+        and all(.[]; (.HostIp // "") == "127.0.0.1")
+    ' >/dev/null 2>&1 <<<"$bindings"
+}
+
+container_gpu_profile_matches() {
+    local env_json
+    if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
+        env_json="$(podman inspect --format '{{json .Config.Env}}' "$CONTAINER_NAME" 2>/dev/null || true)"
+    else
+        env_json="$(docker inspect --format '{{json .Config.Env}}' "$CONTAINER_NAME" 2>/dev/null || true)"
+    fi
+    [[ -n "$env_json" ]] || return 1
+    jq -e --arg profile "AGNT_GPU=$GPU_PROFILE" 'index($profile) != null' >/dev/null 2>&1 <<<"$env_json"
 }
 
 wait_for_health() {
@@ -617,6 +684,8 @@ if [[ "$PULL_IMAGE" == "1" ]]; then
 fi
 if [[ "$DRY_RUN" == "1" ]]; then
     echo "+ reuse image: $CONTAINER_IMAGE"
+    echo "+ GPU profile: $GPU_PROFILE"
+    echo "+ publish: 127.0.0.1:$HOST_PORT:$CONTAINER_PORT"
     echo "+ bind: $AGNT_DIR/agent.sh:/opt/agnt/agent.sh:ro"
     echo "+ bind: $AGNT_DIR/mcp_server.sh:/opt/agnt/mcp_server.sh:ro"
     echo "+ bind: $SESSIONS_DIR:/opt/agnt/sessions:rw"
@@ -627,7 +696,6 @@ if [[ "$DRY_RUN" == "1" ]]; then
         echo "+ bind: $AGNT_DIR/llama.cpp:/opt/agnt/llama.cpp:rw"
         echo "+ bind: $MODELS_DIR:/models:ro"
         echo "+ bind: $CACHE_DIR:/cache:rw"
-        echo "+ publish: 127.0.0.1:$HOST_PORT:$CONTAINER_PORT"
         if [[ "$BUILD_LLAMA" == "1" ]]; then
             echo "+ ensure llama.cpp build packages"
             echo "+ build llama-server inside $CONTAINER_NAME"
@@ -638,7 +706,6 @@ if [[ "$DRY_RUN" == "1" ]]; then
         echo "+ bind: $OLLAMA_DOWNLOAD_DIR:/opt/agnt/cache/downloads/ollama:rw"
         echo "+ bind: $APT_ARCHIVES_DIR:/var/cache/apt/archives:rw"
         echo "+ bind: $APT_LISTS_DIR:/var/lib/apt/lists:rw"
-        echo "+ publish: 127.0.0.1:$HOST_PORT:$CONTAINER_PORT"
         if [[ "$INSTALL_OLLAMA" == "1" ]]; then
             echo "+ ensure container packages: curl zstd tar ca-certificates"
             echo "+ install Ollama inside $CONTAINER_NAME"
@@ -647,7 +714,8 @@ if [[ "$DRY_RUN" == "1" ]]; then
             echo "+ pull Ollama model: $MODEL"
         fi
     fi
-    echo "+ no resource flags or extra host package setup"
+    echo "+ loopback-only publication"
+    echo "+ container GPU pass-through: $GPU_PROFILE"
     exit 0
 fi
 
@@ -706,6 +774,22 @@ fi
 
 if [[ -n "$WORKSPACE" ]] && container_exists && ! workspace_mount_matches; then
     echo "[agnt-host] workspace mount changed: recreating container"
+    if container_running; then
+        "$CONTAINER_RUNTIME" stop "$CONTAINER_NAME"
+    fi
+    "$CONTAINER_RUNTIME" rm "$CONTAINER_NAME"
+fi
+
+if container_exists && ! port_binding_is_loopback_only; then
+    echo "[agnt-host] inference port is not loopback-only: recreating container"
+    if container_running; then
+        "$CONTAINER_RUNTIME" stop "$CONTAINER_NAME"
+    fi
+    "$CONTAINER_RUNTIME" rm "$CONTAINER_NAME"
+fi
+
+if container_exists && ! container_gpu_profile_matches; then
+    echo "[agnt-host] GPU passthrough profile changed: recreating container"
     if container_running; then
         "$CONTAINER_RUNTIME" stop "$CONTAINER_NAME"
     fi
@@ -780,7 +864,27 @@ else
 
     publish_args=()
     if [[ "$RUNTIME" == "llama" || "$RUNTIME" == "ollama" ]]; then
-        publish_args=(-p "$HOST_PORT:$CONTAINER_PORT")
+        publish_args=(-p "127.0.0.1:$HOST_PORT:$CONTAINER_PORT")
+    fi
+
+    gpu_args=()
+    case "$GPU_PROFILE" in
+        nvidia)
+            if [[ "$CONTAINER_RUNTIME" == "docker" ]]; then
+                gpu_args+=(--gpus all)
+            else
+                gpu_args+=(--device nvidia.com/gpu=all)
+            fi
+            ;;
+        amd)
+            gpu_args+=(--device amd.com/gpu=all)
+            ;;
+        none)
+            ;;
+    esac
+
+    if [[ "$GPU_PROFILE" != "none" ]]; then
+        echo "[agnt-host] GPU passthrough profile: $GPU_PROFILE"
     fi
 
     if [[ "$RUNTIME" == "llama" ]]; then
@@ -805,6 +909,7 @@ else
         --env AGNT_RUNTIME="$RUNTIME"
         --env AGNT_API_URL="$API_URL_IN_CONTAINER"
         --env LLAMA_API_URL="$API_URL_IN_CONTAINER"
+        --env AGNT_GPU="$GPU_PROFILE"
     )
     if [[ -n "$WORKSPACE" ]]; then
         RUNNER_ENV_ARGS+=(--env AGNT_WORKSPACE=/workspace)
@@ -818,6 +923,7 @@ else
         --add-host=host.docker.internal:host-gateway \
         "${bind_args[@]}" \
         "${publish_args[@]}" \
+        "${gpu_args[@]}" \
         "${RUNNER_ENV_ARGS[@]}" \
         "$CONTAINER_IMAGE" \
         tail -f /dev/null

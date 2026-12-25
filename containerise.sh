@@ -44,6 +44,7 @@ Options:
   --ollama-model NAME
   --api-url URL
   --workspace PATH
+  --gpu none|auto|nvidia|amd
   --container-runtime podman|docker
   --container-image IMAGE
   --standalone-image IMAGE
@@ -78,6 +79,7 @@ MODEL="${AGNT_MODEL:-}"
 OLLAMA_MODEL="${AGNT_OLLAMA_MODEL:-}"
 API_URL="${AGNT_API_URL:-}"
 WORKSPACE="${AGNT_WORKSPACE:-}"
+GPU="${AGNT_GPU:-auto}"
 CONTAINER_RUNTIME="${AGNT_CONTAINER_RUNTIME:-}"
 CONTAINER_IMAGE="${AGNT_CONTAINER_IMAGE:-devcontrol/dev-tools:latest}"
 STANDALONE_IMAGE="${AGNT_STANDALONE_IMAGE:-}"
@@ -147,6 +149,14 @@ while [[ $# -gt 0 ]]; do
                 exit 2
             }
             API_URL="$2"
+            shift 2
+            ;;
+        --gpu)
+            [[ $# -ge 2 ]] || {
+                echo "containerise.sh: --gpu requires none, auto, nvidia or amd" >&2
+                exit 2
+            }
+            GPU="$2"
             shift 2
             ;;
         --workspace)
@@ -469,6 +479,7 @@ RUNNER_ARGS=(
 if [[ -n "$WORKSPACE" ]]; then
     RUNNER_ARGS+=(--workspace "$WORKSPACE")
 fi
+RUNNER_ARGS+=(--gpu "$GPU")
 if [[ -n "$MODEL" ]]; then
     RUNNER_ARGS+=(--model "$MODEL")
 fi

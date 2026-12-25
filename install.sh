@@ -46,6 +46,7 @@ Options:
   --standalone-image IMAGE
   --containerfile PATH
   --cuda-base-image IMAGE
+  --gpu none|auto|nvidia|amd
   --pull-image
   --recreate-container
   --start-inference
@@ -85,6 +86,7 @@ CONTAINER_PROFILE_EXPLICIT=0
 STANDALONE_IMAGE="${AGNT_STANDALONE_IMAGE:-}"
 CONTAINERFILE="${AGNT_CONTAINERFILE:-}"
 CUDA_BASE_IMAGE="${AGNT_CUDA_BASE_IMAGE:-}"
+GPU="${AGNT_GPU:-auto}"
 CONTEXT_MESSAGES="${AGNT_CONTEXT_MESSAGES:-80}"
 COMPACT_CONTEXT_MESSAGES="${AGNT_COMPACT_CONTEXT_MESSAGES:-40}"
 COMPACT_KEEP_MESSAGES="${AGNT_COMPACT_KEEP_MESSAGES:-12}"
@@ -261,6 +263,14 @@ while [[ $# -gt 0 ]]; do
                 exit 2
             }
             CUDA_BASE_IMAGE="$2"
+            shift 2
+            ;;
+        --gpu)
+            [[ $# -ge 2 ]] || {
+                echo "install.sh: --gpu requires none, auto, nvidia or amd" >&2
+                exit 2
+            }
+            GPU="$2"
             shift 2
             ;;
         --container-image)
@@ -870,6 +880,7 @@ save_configuration() {
         printf 'export AGNT_STANDALONE_IMAGE=%q\n' "$STANDALONE_IMAGE"
         printf 'export AGNT_CONTAINERFILE=%q\n' "$CONTAINERFILE"
         printf 'export AGNT_CUDA_BASE_IMAGE=%q\n' "$CUDA_BASE_IMAGE"
+        printf 'export AGNT_GPU=%q\n' "$GPU"
         printf 'export AGNT_START_INFERENCE=%q\n' "$START_INFERENCE"
         printf 'export AGNT_PULL_MODEL=%q\n' "$PULL_MODEL"
         printf 'export AGNT_INSTALL_OLLAMA=%q\n' "$INSTALL_OLLAMA"
@@ -974,6 +985,7 @@ else
                 --container-runtime "$CONTAINER_RUNTIME"
                 --container-image "$CONTAINER_IMAGE"
                 --workspace "$WORKSPACE"
+                --gpu "$GPU"
             )
             if [[ -n "$STANDALONE_IMAGE" ]]; then
                 CONTAINERISE_ARGS+=(--standalone-image "$STANDALONE_IMAGE")
