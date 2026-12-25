@@ -633,36 +633,53 @@ save_configuration() {
         return 0
     fi
 
+    shell_export_value() {
+        local value="$1"
+        value="${value//\\/\\\\}"
+        value="${value//\"/\\\"}"
+        value="${value//\$/\\\$}"
+        value="${value//\`/\\\`}"
+        printf '"%s"' "$value"
+    }
+
+    shell_export() {
+        local name="$1"
+        local value="$2"
+        printf 'export %s=' "$name"
+        shell_export_value "$value"
+        printf '\n'
+    }
+
     mkdir -p -- "$AGNT_DIR" "$USER_CONFIG_DIR"
     {
         printf 'export AGNT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"\n'
-        printf 'export AGNT_RUNTIME=%q\n' "$RUNTIME"
-        printf 'export AGNT_MODE=%q\n' "$MODE"
+        shell_export AGNT_RUNTIME "$RUNTIME"
+        shell_export AGNT_MODE "$MODE"
         printf 'export AGNT_WORKSPACE="$AGNT_DIR"\n'
-        printf 'export AGNT_API_URL=%q\n' "$API_URL"
+        shell_export AGNT_API_URL "$API_URL"
         printf 'export AGNT_MODELS_DIR="$AGNT_DIR/models"\n'
-        printf 'export AGNT_MODEL=%q\n' "$MODEL"
-        printf 'export AGNT_OLLAMA_MODEL=%q\n' "$OLLAMA_MODEL"
-        printf 'export AGNT_CONTAINER_RUNTIME=%q\n' "$CONTAINER_RUNTIME"
-        printf 'export AGNT_CONTAINER_IMAGE=%q\n' "$CONTAINER_IMAGE"
-        printf 'export AGNT_CONTAINER_PROFILE=%q\n' "$CONTAINER_PROFILE"
-        printf 'export AGNT_STANDALONE_IMAGE=%q\n' "$STANDALONE_IMAGE"
-        printf 'export AGNT_CONTAINERFILE=%q\n' "$CONTAINERFILE"
-        printf 'export AGNT_CUDA_BASE_IMAGE=%q\n' "$CUDA_BASE_IMAGE"
-        printf 'export AGNT_GPU=%q\n' "$GPU"
-        printf 'export AGNT_START_INFERENCE=%q\n' "$START_INFERENCE"
-        printf 'export AGNT_PULL_MODEL=%q\n' "$PULL_MODEL"
-        printf 'export AGNT_INSTALL_OLLAMA=%q\n' "$INSTALL_OLLAMA"
+        shell_export AGNT_MODEL "$MODEL"
+        shell_export AGNT_OLLAMA_MODEL "$OLLAMA_MODEL"
+        shell_export AGNT_CONTAINER_RUNTIME "$CONTAINER_RUNTIME"
+        shell_export AGNT_CONTAINER_IMAGE "$CONTAINER_IMAGE"
+        shell_export AGNT_CONTAINER_PROFILE "$CONTAINER_PROFILE"
+        shell_export AGNT_STANDALONE_IMAGE "$STANDALONE_IMAGE"
+        shell_export AGNT_CONTAINERFILE "$CONTAINERFILE"
+        shell_export AGNT_CUDA_BASE_IMAGE "$CUDA_BASE_IMAGE"
+        shell_export AGNT_GPU "$GPU"
+        shell_export AGNT_START_INFERENCE "$START_INFERENCE"
+        shell_export AGNT_PULL_MODEL "$PULL_MODEL"
+        shell_export AGNT_INSTALL_OLLAMA "$INSTALL_OLLAMA"
         printf 'export AGNT_OLLAMA_MODELS_DIR="$AGNT_DIR/models/ollama"\n'
         printf 'export AGNT_OLLAMA_DOWNLOAD_DIR="$AGNT_DIR/cache/downloads/ollama"\n'
-        printf 'export AGNT_OLLAMA_VERSION=%q\n' "${AGNT_OLLAMA_VERSION:-}"
-        printf 'export AGNT_OLLAMA_CHANNEL=%q\n' "${AGNT_OLLAMA_CHANNEL:-stable}"
-        printf 'export AGNT_CONTEXT_MESSAGES=%q\n' "${CONTEXT_MESSAGES:-80}"
-        printf 'export AGNT_COMPACT_CONTEXT_MESSAGES=%q\n' "${COMPACT_CONTEXT_MESSAGES:-40}"
-        printf 'export AGNT_COMPACT_KEEP_MESSAGES=%q\n' "${COMPACT_KEEP_MESSAGES:-12}"
-        printf 'export AGNT_APPROVAL_MODE=%q\n' "$APPROVAL_MODE"
-        printf 'export AGNT_MCP_ALLOW_EXEC=%q\n' "$MCP_ALLOW_EXEC"
-        printf 'export AGNT_AGENT_MODE=%q\n' "$AGENT_MODE"
+        shell_export AGNT_OLLAMA_VERSION "${AGNT_OLLAMA_VERSION:-}"
+        shell_export AGNT_OLLAMA_CHANNEL "${AGNT_OLLAMA_CHANNEL:-stable}"
+        shell_export AGNT_CONTEXT_MESSAGES "${CONTEXT_MESSAGES:-80}"
+        shell_export AGNT_COMPACT_CONTEXT_MESSAGES "${COMPACT_CONTEXT_MESSAGES:-40}"
+        shell_export AGNT_COMPACT_KEEP_MESSAGES "${COMPACT_KEEP_MESSAGES:-12}"
+        shell_export AGNT_APPROVAL_MODE "$APPROVAL_MODE"
+        shell_export AGNT_MCP_ALLOW_EXEC "$MCP_ALLOW_EXEC"
+        shell_export AGNT_AGENT_MODE "$AGENT_MODE"
     } >"$REPO_CONFIG"
 
     cp -- "$REPO_CONFIG" "$USER_CONFIG"

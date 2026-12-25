@@ -108,19 +108,36 @@ if [[ -f /.dockerenv || -f /run/.containerenv ]]; then
 fi
 
 if [[ "$PRINT_ENV" == "1" ]]; then
-    printf 'export AGNT_DIR=%q\n' "$AGNT_DIR"
-    printf 'export AGNT_MODELS_DIR=%q\n' "${AGNT_MODELS_DIR:-$AGNT_DIR/models}"
+    shell_export_value() {
+        local value="$1"
+        value="${value//\\/\\\\}"
+        value="${value//\"/\\\"}"
+        value="${value//\$/\\\$}"
+        value="${value//\`/\\\`}"
+        printf '"%s"' "$value"
+    }
+
+    shell_export() {
+        local name="$1"
+        local value="$2"
+        printf 'export %s=' "$name"
+        shell_export_value "$value"
+        printf '\n'
+    }
+
+    shell_export AGNT_DIR "$AGNT_DIR"
+    shell_export AGNT_MODELS_DIR "${AGNT_MODELS_DIR:-$AGNT_DIR/models}"
     if [[ -n "$RUNTIME" ]]; then
-        printf 'export AGNT_RUNTIME=%q\n' "$RUNTIME"
+        shell_export AGNT_RUNTIME "$RUNTIME"
     fi
     if [[ -n "$API_URL" ]]; then
-        printf 'export AGNT_API_URL=%q\n' "$API_URL"
+        shell_export AGNT_API_URL "$API_URL"
     fi
     if [[ -n "$LLAMA_SERVER" ]]; then
-        printf 'export AGNT_LLAMA_SERVER=%q\n' "$LLAMA_SERVER"
+        shell_export AGNT_LLAMA_SERVER "$LLAMA_SERVER"
     fi
     if [[ -n "$OLLAMA_BIN" ]]; then
-        printf 'export AGNT_OLLAMA_BIN=%q\n' "$OLLAMA_BIN"
+        shell_export AGNT_OLLAMA_BIN "$OLLAMA_BIN"
     fi
 fi
 
