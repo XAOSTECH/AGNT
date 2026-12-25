@@ -659,6 +659,20 @@ if [[ "$CHECK_ONLY" == "1" ]]; then
     if container_exists; then
         if container_running; then
             echo "Container: running"
+            if [[ "$RUNTIME" == "llama" || "$RUNTIME" == "ollama" ]]; then
+                if port_binding_is_loopback_only; then
+                    echo "Port binding: loopback-only"
+                else
+                    echo "Port binding: unsafe or unverified" >&2
+                    exit 1
+                fi
+            fi
+            if container_gpu_profile_matches; then
+                echo "GPU profile: $GPU_PROFILE"
+            else
+                echo "GPU profile: mismatch" >&2
+                exit 1
+            fi
         else
             echo "Container: exists but is not running"
         fi
