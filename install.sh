@@ -890,17 +890,30 @@ save_configuration() {
 if [[ "$CHECK_ONLY" == "1" ]]; then
     case "$RUNTIME" in
         llama)
-            if [[ -x "$AGNT_DIR/llama.cpp/build/bin/llama-server" ]]; then
-                echo "llama-server is ready."
+            if [[ -n "$CONTAINER_RUNTIME" ]] \
+                && [[ "$CONTAINER_RUNTIME" == "podman" || "$CONTAINER_RUNTIME" == "docker" ]] \
+                && "$CONTAINER_RUNTIME" container inspect agnt-host >/dev/null 2>&1; then
+                if "$CONTAINER_RUNTIME" exec agnt-host test -x /opt/agnt/llama.cpp/build/bin/llama-server >/dev/null 2>&1 \
+                    && "$CONTAINER_RUNTIME" exec agnt-host curl -fsS --max-time 3 http://127.0.0.1:9931/health >/dev/null 2>&1; then
+                    echo "llama-server is ready in agnt-host."
+                else
+                    echo "llama-server is not ready in agnt-host."
+                fi
             else
-                echo "llama-server is not built."
+                echo "agnt-host container is not available."
             fi
             ;;
         ollama)
-            if command -v ollama >/dev/null 2>&1; then
-                echo "Ollama is ready: $(command -v ollama)"
+            if [[ -n "$CONTAINER_RUNTIME" ]] \
+                && [[ "$CONTAINER_RUNTIME" == "podman" || "$CONTAINER_RUNTIME" == "docker" ]] \
+                && "$CONTAINER_RUNTIME" container inspect agnt-host >/dev/null 2>&1; then
+                if "$CONTAINER_RUNTIME" exec agnt-host curl -fsS --max-time 3 http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
+                    echo "Ollama is ready in agnt-host."
+                else
+                    echo "Ollama is not ready in agnt-host."
+                fi
             else
-                echo "Ollama is not installed."
+                echo "agnt-host container is not available."
             fi
             ;;
         openai)
