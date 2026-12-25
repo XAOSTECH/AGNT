@@ -139,9 +139,27 @@ if [[ "$CHECK_ONLY" == "1" ]]; then
     case "$RUNTIME" in
         llama)
             [[ -n "$API_URL" ]] || exit 1
+            if command -v curl >/dev/null 2>&1; then
+                HEALTH_URL="${API_URL%/v1/chat/completions}/health"
+                if curl -fsS --max-time 3 "$HEALTH_URL" >/dev/null 2>&1; then
+                    echo "Endpoint: reachable"
+                else
+                    echo "Endpoint: not reachable"
+                    exit 1
+                fi
+            fi
             ;;
         ollama)
             [[ -n "$API_URL" ]] || exit 1
+            if command -v curl >/dev/null 2>&1; then
+                TAGS_URL="${API_URL%/v1/chat/completions}/api/tags"
+                if curl -fsS --max-time 3 "$TAGS_URL" >/dev/null 2>&1; then
+                    echo "Endpoint: reachable"
+                else
+                    echo "Endpoint: not reachable"
+                    exit 1
+                fi
+            fi
             ;;
         openai)
             [[ -n "$API_URL" ]] || exit 1
