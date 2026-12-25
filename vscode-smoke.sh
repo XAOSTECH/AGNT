@@ -157,6 +157,7 @@ MCP_OUTPUT="$(printf '%s\n' \
     "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"file_read\",\"arguments\":{\"path\":\"$PROOF_REL\"}}}" \
     '{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"official_doc_fetch","arguments":{"url":"https://code.visualstudio.com/docs/agent-customization/mcp-servers","max_bytes":2048}}}' \
     '{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"official_doc_fetch","arguments":{"url":"https://example.com/not-official","max_bytes":2048}}}' \
+    '{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"file_read","arguments":{"path":".github/agents/agnt.agent.md"}}}' \
     | AGNT_WORKSPACE="$WORKSPACE" \
         AGNT_AGENT_MODE=act \
         AGNT_APPROVAL_MODE=allow \
@@ -234,9 +235,16 @@ if ! jq -e '.id == 10 and (.result.content[0].text | contains("not in the offici
     exit 1
 fi
 
+if ! jq -e '.id == 11 and (.result.content[0].text | contains("agnt/*")) and (.result.content[0].text | contains("edit"))' >/dev/null 2>&1 \
+    <<<"$(printf '%s\n' "$MCP_OUTPUT" | jq -c 'select(.id == 11)' 2>/dev/null)"; then
+    echo "Smoke check failed: AGNT workspace agent is missing edit or MCP tools." >&2
+    exit 1
+fi
+
 echo "PASS: MCP codebase search"
 echo "PASS: MCP Git status"
 echo "PASS: MCP file create, replace and read"
 echo "PASS: MCP official documentation fetch"
 echo "PASS: MCP official documentation allowlist"
+echo "PASS: AGNT custom agent edit and MCP tool configuration"
 echo "PASS: AGNT VS Code container smoke check"

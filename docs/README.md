@@ -155,6 +155,7 @@ The setup script writes:
 
 - `<workspace>/.mcp.json` for the workspace MCP server;
 - `<workspace>/.github/copilot-instructions.md` for workspace tool routing;
+- `<workspace>/.github/agents/agnt.agent.md` for Copilot built-in and AGNT MCP tools;
 - `~/.config/Code/User/chatLanguageModels.json` for the custom endpoint fallback;
 - `<workspace>/.vscode/settings.json` enables Copilot harness BYOK models.
 
@@ -168,7 +169,8 @@ The chat model uses a dummy `apiKey: "ollama"` value because Ollama ignores auth
 The model visibility toggle is owned by VS Code. Open **Chat: Manage Language Models**, find **AGNT Ollama mistral**, and enable its eye icon if hidden. AGNT does not write VS Code's internal `chatModelVisibility` storage key.
 
 No npm install, VS Code extension build or VSIX installation is required. `.mcp.json` supplies workspace tools and `chatLanguageModels.json` supplies the local chat model.
-The setup script preserves an existing `.github/copilot-instructions.md`; it only creates the reference instruction file when that file is absent.
+The setup script preserves existing `.github/copilot-instructions.md` and `.github/agents/agnt.agent.md` files; it only creates the reference files when they are absent.
+The generated agent exposes the VS Code `read`, `search`, `edit` and `execute` tool aliases plus the complete `agnt/*` MCP namespace. It also includes project custom instructions.
 
 The custom endpoint model is registered with `vendor: "customendpoint"`, `apiType: "chat-completions"`, `toolCalling: true`, `contextWindow` and `maxOutputTokens`. VS Code 1.151.1 derives `maxInputTokens` as `contextWindow - maxOutputTokens`; model-level `apiType` is not required.
 VS Code's built-in `#codebase` tool belongs to the Copilot integration and is not a tool call supplied by a custom endpoint. AGNT supplies repository awareness through MCP tools such as `repo_map`, `codebase_search`, `git_status`, `git_diff`, `git_log`, `file_read` and file mutation tools. The workspace instruction file directs the model to verify repository facts with those tools.
@@ -236,6 +238,7 @@ Ready-to-copy references:
 - [MCP config](./templates/vscode-mcp.json.example)
 - [Chat model config](./templates/chatLanguageModels.json.example)
 - [Copilot workspace instructions](./templates/copilot-instructions.md.example)
+- [Copilot AGNT agent](./templates/agnt.agent.md.example)
 
 Official VS Code references:
 

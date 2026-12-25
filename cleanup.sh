@@ -504,7 +504,7 @@ prune_stale_runner_storage() {
     if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
         mapfile -t stale < <(
             podman ps -a --format '{{.Names}}' 2>/dev/null \
-                | grep -E '^agnt-(dev-tools|llama|ollama|host)(-|$)' \
+                | grep -E '^agnt-(dev-tools|llama|ollama|host|vllm)(-|$)' \
                 | sort -u
         )
         for stale in "${stale[@]}"; do
@@ -524,7 +524,7 @@ prune_stale_runner_storage() {
     else
         mapfile -t stale < <(
             docker ps -a --format '{{.Names}}' 2>/dev/null \
-                | grep -E '^agnt-(dev-tools|llama|ollama|host)(-|$)' \
+                | grep -E '^agnt-(dev-tools|llama|ollama|host|vllm)(-|$)' \
                 | sort -u
         )
         for stale in "${stale[@]}"; do
@@ -550,6 +550,7 @@ if [[ "$REMOVE_AGENT_CONTAINER" == "1" && -n "$CONTAINER_RUNTIME" ]]; then
     remove_container "agnt-host"
     remove_container "agnt-llama"
     remove_container "agnt-ollama"
+    remove_container "agnt-vllm"
 fi
 
 if [[ "$REMOVE_INFERENCE_CONTAINERS" == "1"
@@ -558,6 +559,7 @@ if [[ "$REMOVE_INFERENCE_CONTAINERS" == "1"
     remove_container "agnt-host"
     remove_container "agnt-llama"
     remove_container "agnt-ollama"
+    remove_container "agnt-vllm"
 fi
 
 if [[ "$REMOVE_HOST_DEPS" == "1" ]]; then

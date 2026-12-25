@@ -41,6 +41,7 @@ Options:
 The script writes:
   <workspace>/.mcp.json
   <workspace>/.github/copilot-instructions.md
+  <workspace>/.github/agents/agnt.agent.md
   <VS Code user directory>/chatLanguageModels.json
 
 It uses 127.0.0.1 on the host and host.containers.internal in a container.
@@ -346,16 +347,35 @@ if [[ "$CHECK_ONLY" == "1" ]]; then
         exit 1
     fi
 
+    WORKSPACE_INSTRUCTIONS="$WORKSPACE/.github/copilot-instructions.md"
+    if [[ ! -f "$WORKSPACE_INSTRUCTIONS" ]]; then
+        echo "vscode-setup.sh: Copilot workspace instructions are missing: $WORKSPACE_INSTRUCTIONS" >&2
+        exit 1
+    fi
+
+    WORKSPACE_AGENT="$WORKSPACE/.github/agents/agnt.agent.md"
+    if [[ ! -f "$WORKSPACE_AGENT" ]]; then
+        echo "vscode-setup.sh: AGNT workspace agent is missing: $WORKSPACE_AGENT" >&2
+        exit 1
+    elif ! grep -Fq "agnt/*" "$WORKSPACE_AGENT" \
+        || ! grep -Fq "'edit'" "$WORKSPACE_AGENT"; then
+        echo "vscode-setup.sh: AGNT workspace agent is missing edit or agnt/* tools." >&2
+        exit 1
+    fi
+
     TAGS_URL=""
     case "$CHAT_URL" in
         */v1/chat/completions)
             TAGS_URL="${CHAT_URL%/v1/chat/completions}/api/tags"
+            SHOW_URL="${CHAT_URL%/v1/chat/completions}/api/show"
             ;;
         */api/chat)
             TAGS_URL="${CHAT_URL%/api/chat}/api/tags"
+            SHOW_URL="${CHAT_URL%/api/chat}/api/show"
             ;;
         *)
             TAGS_URL="${CHAT_URL%/}/api/tags"
+            SHOW_URL="${CHAT_URL%/}/api/show"
             ;;
     esac
 
@@ -368,6 +388,19 @@ if [[ "$CHECK_ONLY" == "1" ]]; then
             ' >/dev/null 2>&1 <<<"$TAGS_BODY"; then
             echo "Endpoint: reachable"
             echo "Model: present ($MODEL)"
+            if SHOW_BODY="$(curl -fsS --max-time 10 \
+                -H "Content-Type: application/json" \
+                --data-binary "$(jq -nc --arg model "$MODEL" '{model:$model}')" \
+                "$SHOW_URL" 2>/dev/null)"; then
+                if jq -e '.capabilities | index("tools")' >/dev/null 2>&1 <<<"$SHOW_BODY"; then
+                    echo "Tool calling: advertised"
+                else
+                    echo "Tool calling: not advertised by model metadata ($MODEL)" >&2
+                    echo "Use a model whose capabilities include tools for reliable VS Code agent edits." >&2
+                fi
+            else
+                echo "Tool calling capability check skipped: model metadata unavailable."
+            fi
         else
             echo "Endpoint or model check failed: $TAGS_URL ($MODEL)" >&2
             exit 1
@@ -385,6 +418,7 @@ if [[ "$DRY_RUN" == "1" ]]; then
     echo "+ merge Chat model provider"
     echo "+ enable Copilot harness BYOK settings"
     echo "+ create Copilot workspace instructions if absent"
+    echo "+ create AGNT workspace agent if absent"
     exit 0
 fi
 
@@ -552,25 +586,67 @@ merge_copilot_instructions() {
     cat >"$instructions_file" <<'EOF'
 # AGNT workspace instructions
 
-Use the AGNT MCP tools for repository evidence:
+Use VS Code tools autonomously:
 
-- use `repo_map` and `codebase_search` for workspace and symbol discovery;
-- use `file_read` before file edits;
-- use `git_status`, `git_diff` and `git_log` for read-only repository context;
-- use `file_write`, `file_replace` and `file_append` for workspace edits;
-- use `official_doc_fetch` for bounded official documentation reads.
+- use built-in read and search tools to inspect the workspace;
+- use built-in edit tools to change existing files;
+- use built-in terminal tools for commands and tests;
+- use AGNT MCP tools for repository evidence and AGNT-specific operations.
 
-Do not claim that `#codebase` or a skill ran unless the relevant tool returned evidence.
-Report file and line references only for paths that exist in the workspace.
-Before editing, inspect the target text and preserve unrelated content.
+For repository changes:
+
+- inspect the target and related code before editing;
+- use edit or replace tools for existing files;
+- preserve unrelated content;
+- verify the result and report only performed checks;
+- never claim that `#codebase` ran unless a workspace search tool returned evidence.
+
+AGNT MCP tools include `repo_map`, `codebase_search`, `file_read`, `file_write`, `file_replace`, `file_append`, `git_status`, `git_diff`, `git_log` and `official_doc_fetch`.
+
+Do not invent files, skills, URLs or repository facts. Report file and line references only for paths that exist in the workspace.
 EOF
     echo "Copilot workspace instructions created: $instructions_file"
+}
+
+merge_custom_agent() {
+    local agent_file="$1"
+    [[ -f "$agent_file" ]] && {
+        echo "AGNT workspace agent preserved: $agent_file"
+        return 0
+    }
+
+    mkdir -p -- "$(dirname -- "$agent_file")"
+    cat >"$agent_file" <<'EOF'
+---
+name: AGNT
+description: Implement and review repository work with workspace, MCP and file-editing tools
+tools: ['read', 'search', 'edit', 'execute', 'agnt/*', 'web']
+include-custom-instructions: true
+target: github-copilot
+---
+
+Act autonomously within the available tools.
+
+For repository work:
+
+1. Inspect relevant workspace files and repository state.
+2. Use read and search tools for evidence.
+3. Use edit tools for existing files and do not repeat untouched content.
+4. Use MCP tools when repository or AGNT-specific context is required.
+5. Use terminal tools only for bounded validation or operator-approved commands.
+6. Verify edits, tests and tool outputs before reporting completion.
+
+Do not claim that `#codebase` ran unless the workspace search tool actually returned evidence.
+Do not invent files, skills, URLs, line numbers or test results.
+EOF
+    echo "AGNT workspace agent created: $agent_file"
 }
 
 WORKSPACE_SETTINGS="$WORKSPACE/.vscode/settings.json"
 merge_boolean_setting "$WORKSPACE_SETTINGS" "chat.agentHost.byokModels.enabled" "true"
 remove_setting "$WORKSPACE_SETTINGS" "chat.agentHost.byokModels.directEndpoints.enabled"
 merge_copilot_instructions "$WORKSPACE/.github/copilot-instructions.md"
+merge_custom_agent "$WORKSPACE/.github/agents/agnt.agent.md"
 
 MACHINE_SETTINGS="${VSCODE_MACHINE_SETTINGS:-$HOME/.vscode-server/data/Machine/settings.json}"
 if [[ -d "$(dirname -- "$MACHINE_SETTINGS")" ]]; then

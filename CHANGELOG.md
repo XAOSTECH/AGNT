@@ -49,6 +49,8 @@
 - container files + run dispatcher + gitignore + use 9931
 
 ### Fixed
+- expose built-in edit tools and AGNT MCP tools through a workspace agent
+- preflight custom-agent and Ollama tool-calling configuration
 - remove unsupported fields from generated workspace MCP configuration
 - extend the official documentation allowlist for AGNT dependencies
 - add hallucination guardrails and bounded official-document fetch
