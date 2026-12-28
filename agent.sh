@@ -401,7 +401,7 @@ Mandatory workflow:
 - Verify workspace files with list_dir, file_read or codebase_search before citing them.
 - If external official documentation is needed, use official_doc_fetch with an exact URL.
 - Do not claim that a skill or file exists unless it was found by a workspace tool.
-- Do not claim an API, command or tool behavior from memory when an official source is available.
+- Do not claim an API, command or tool behaviour from memory when an official source is available.
 - Do not use or invent cloud-provider credentials, host runtimes or package downloads.
 - Inspect files before editing them.
 - Use codebase_search and repo_map to discover relevant code before broad file reading.
@@ -892,7 +892,7 @@ INIT_CALL="$(jq -nc '
     {
         jsonrpc:"2.0",
         id:1,
-        method:"initialize",
+        method:"initialise",
         params:{
             protocolVersion:"2024-11-25",
             capabilities:{},

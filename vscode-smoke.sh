@@ -231,7 +231,7 @@ rm -f -- "$PROOF_ABS"
 trap 'rm -f -- "$PROOF_ABS"' EXIT
 
 MCP_OUTPUT="$(printf '%s\n' \
-    '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-25","capabilities":{},"clientInfo":{"name":"vscode-smoke","version":"1"}}}' \
+    '{"jsonrpc":"2.0","id":1,"method":"initialise","params":{"protocolVersion":"2024-11-25","capabilities":{},"clientInfo":{"name":"vscode-smoke","version":"1"}}}' \
     '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
     '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"file_read","arguments":{"path":".mcp.json"}}}' \
     "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"codebase_search\",\"arguments\":{\"query\":\"mcpServers\",\"path\":\".\",\"glob\":\"*.json\",\"limit\":20}}}" \
@@ -249,7 +249,7 @@ MCP_OUTPUT="$(printf '%s\n' \
 
 if ! jq -e '.id == 1 and .result.serverInfo.name == "host-coder-mcp"' >/dev/null 2>&1 \
     <<<"$(printf '%s\n' "$MCP_OUTPUT" | jq -c 'select(.id == 1)' 2>/dev/null)"; then
-    echo "Smoke check failed: MCP initialize response invalid." >&2
+    echo "Smoke check failed: MCP initialise response invalid." >&2
     exit 1
 fi
 
@@ -275,7 +275,7 @@ if ! jq -e \
     echo "Smoke check failed: MCP workspace read failed." >&2
     exit 1
 fi
-echo "PASS: MCP initialize, tool list and workspace read"
+echo "PASS: MCP initialise, tool list and workspace read"
 
 if ! jq -e '.id == 4 and (.result.content[0].text | contains("mcpServers"))' >/dev/null 2>&1 \
     <<<"$(printf '%s\n' "$MCP_OUTPUT" | jq -c 'select(.id == 4)' 2>/dev/null)"; then
