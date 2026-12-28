@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # HOST-ORCHESTRATION-ONLY: removes AGNT containers and optional host artefacts.
-# All agent work runs inside containers; this script only manages container
-# and host-level resources (images, volumes, Ollama binaries, session files).
+# All agent work runs inside containers; this script only manages container and host-level resources (images, volumes, Ollama binaries, session files).
 
 set -euo pipefail
 
