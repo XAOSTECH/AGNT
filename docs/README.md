@@ -308,7 +308,7 @@ bash AGNT/vscode-smoke.sh \
     --model mistral
 ```
 
-The smoke script verifies the endpoint, model, MCP initialization, tool list and workspace file read. It does not start, pull or install anything.
+The smoke script verifies the endpoint, model, MCP initialisation, tool list and workspace file read. It does not start, pull or install anything.
 It also verifies Ollama `/api/show` tool capability and a natural two-turn Chat Completions tool call. The first turn asks the model to choose a proof tool; the second turn supplies the tool result and requires the model to incorporate it.
 
 The smoke script also proves MCP file editing:
