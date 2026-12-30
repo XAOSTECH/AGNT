@@ -472,11 +472,11 @@ else
 fi
 
 case "${MODEL,,}" in
-    mistral|mistral:*|ministral*|mistral-nemo*|mistral-small*)
+    mistral | mistral:* | ministral* | mistral-nemo* | mistral-small*)
         echo "Coding-agent suitability: $MODEL advertises tools, but it is not established as a strong repository-editing model."
         echo "Prefer an agentic coding model such as devstral or qwen3-coder:30b for real multi-file edits."
         ;;
-    devstral*|qwen2.5-coder*|qwen3-coder*|llama3.1*|llama3.2*)
+    devstral* | qwen2.5-coder* | qwen3-coder* | llama3.1* | llama3.2*)
         echo "Coding-agent candidate: $MODEL advertises tools and is suitable for a VS Code agent trial."
         ;;
 esac
