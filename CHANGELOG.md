@@ -8,6 +8,9 @@
 - add --models flag to vscode-setup.sh for comma-separated multi-model override
 - add --ollama-models flag and 'a' menu option to install.sh for extra model registration
 - fix context window: non-split models keep full context (32768) when split mode is on
+- forward split-inference flags through containerise.sh
+- print copy-ready chatLanguageModels.json immediately after Ollama runner setup
+- keep split-model stdout clean so the derived model ID is not polluted
 
 ## [0.1.3] - 2026-12-30
 

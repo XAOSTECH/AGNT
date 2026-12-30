@@ -1047,9 +1047,6 @@ save_configuration() {
         printf 'export AGNT_MODELS_DIR="$AGNT_DIR/models"\n'
         shell_export AGNT_MODEL "$MODEL"
         shell_export AGNT_OLLAMA_MODEL "$OLLAMA_MODEL"
-        # persist the full model list (single model when only one was chosen)
-        _all_models="${OLLAMA_MODELS_LIST:-$OLLAMA_MODEL}"
-        shell_export AGNT_OLLAMA_MODELS "$_all_models"
         shell_export AGNT_CONTAINER_RUNTIME "$CONTAINER_RUNTIME"
         shell_export AGNT_CONTAINER_IMAGE "$CONTAINER_IMAGE"
         shell_export AGNT_CONTAINER_PROFILE "$CONTAINER_PROFILE"
@@ -1080,6 +1077,12 @@ save_configuration() {
             SPLIT_MODEL="$(_agnt_split_model_tag "$OLLAMA_MODEL")"
         fi
         shell_export AGNT_OLLAMA_SPLIT_MODEL "$SPLIT_MODEL"
+        _all_models="${OLLAMA_MODELS_LIST:-$OLLAMA_MODEL}"
+        if [[ "$SPLIT_INFERENCE" == "1" && -n "$SPLIT_MODEL" ]] \
+            && ! printf ' %s ' "$_all_models" | grep -qF " $SPLIT_MODEL "; then
+            _all_models="${_all_models:+$_all_models }$SPLIT_MODEL"
+        fi
+        shell_export AGNT_OLLAMA_MODELS "$_all_models"
     } >"$REPO_CONFIG"
 
     cp -- "$REPO_CONFIG" "$USER_CONFIG"
@@ -1187,6 +1190,12 @@ else
             elif [[ "$RUNTIME" == "ollama" ]]; then
                 if [[ -n "$OLLAMA_MODEL" ]]; then
                     CONTAINERISE_ARGS+=(--ollama-model "$OLLAMA_MODEL")
+                fi
+                if [[ "$SPLIT_INFERENCE" == "1" ]]; then
+                    CONTAINERISE_ARGS+=(--split-inference --split-ctx "$SPLIT_CTX_SIZE")
+                fi
+                if [[ -n "$SPLIT_GPU_LAYERS" ]]; then
+                    CONTAINERISE_ARGS+=(--split-gpu-layers "$SPLIT_GPU_LAYERS")
                 fi
                 if [[ "$INSTALL_OLLAMA" == "1" ]]; then
                     CONTAINERISE_ARGS+=(--install-ollama)

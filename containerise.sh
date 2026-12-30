@@ -62,6 +62,9 @@ Options:
   --build-llama
   --install-ollama
   --pull-model
+  --split-inference
+  --split-ctx COUNT
+  --split-gpu-layers COUNT
   --check
   --print-template
   --dry-run
@@ -83,6 +86,9 @@ PROFILE="${AGNT_CONTAINER_PROFILE:-dev-tools}"
 RUNTIME="${AGNT_RUNTIME:-llama}"
 MODEL="${AGNT_MODEL:-}"
 OLLAMA_MODEL="${AGNT_OLLAMA_MODEL:-}"
+SPLIT_INFERENCE="${AGNT_SPLIT_INFERENCE:-0}"
+SPLIT_CTX_SIZE="${AGNT_SPLIT_CTX_SIZE:-8192}"
+SPLIT_GPU_LAYERS="${AGNT_SPLIT_GPU_LAYERS:-}"
 API_URL="${AGNT_API_URL:-}"
 WORKSPACE="${AGNT_WORKSPACE:-}"
 GPU="${AGNT_GPU:-auto}"
@@ -245,6 +251,34 @@ while [[ $# -gt 0 ]]; do
         --pull-model)
             PULL_MODEL=1
             shift
+            ;;
+        --split-inference)
+            SPLIT_INFERENCE=1
+            shift
+            ;;
+        --split-ctx)
+            [[ $# -ge 2 ]] || {
+                echo "containerise.sh: --split-ctx requires a token count" >&2
+                exit 2
+            }
+            if [[ ! "$2" =~ ^[0-9]+$ ]] || [[ "$2" -lt 1024 ]]; then
+                echo "containerise.sh: --split-ctx requires an integer of at least 1024" >&2
+                exit 2
+            fi
+            SPLIT_CTX_SIZE="$2"
+            shift 2
+            ;;
+        --split-gpu-layers)
+            [[ $# -ge 2 ]] || {
+                echo "containerise.sh: --split-gpu-layers requires a non-negative layer count" >&2
+                exit 2
+            }
+            if [[ ! "$2" =~ ^[0-9]+$ ]]; then
+                echo "containerise.sh: --split-gpu-layers requires a non-negative integer" >&2
+                exit 2
+            fi
+            SPLIT_GPU_LAYERS="$2"
+            shift 2
             ;;
         --check)
             CHECK_ONLY=1
@@ -519,6 +553,12 @@ if [[ "$INSTALL_OLLAMA" == "1" ]]; then
 fi
 if [[ "$PULL_MODEL" == "1" ]]; then
     RUNNER_ARGS+=(--pull-model)
+fi
+if [[ "$SPLIT_INFERENCE" == "1" ]]; then
+    RUNNER_ARGS+=(--split-inference --split-ctx "$SPLIT_CTX_SIZE")
+fi
+if [[ -n "$SPLIT_GPU_LAYERS" ]]; then
+    RUNNER_ARGS+=(--split-gpu-layers "$SPLIT_GPU_LAYERS")
 fi
 if [[ "$DRY_RUN" == "1" ]]; then
     RUNNER_ARGS+=(--dry-run)

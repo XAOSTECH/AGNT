@@ -620,8 +620,8 @@ create_split_model() {
     fi
 
     if [[ "$gpu_layers" =~ ^[0-9]+$ ]]; then
-        echo "[agnt-host] creating split model: $derived"
-        echo "[agnt-host] split settings: base=$base context=$SPLIT_CTX_SIZE gpu_layers=$gpu_layers"
+        echo "[agnt-host] creating split model: $derived" >&2
+        echo "[agnt-host] split settings: base=$base context=$SPLIT_CTX_SIZE gpu_layers=$gpu_layers" >&2
         "$CONTAINER_RUNTIME" exec -u root \
             --env AGNT_BASE="$base" \
             --env AGNT_CTX="$SPLIT_CTX_SIZE" \
@@ -630,8 +630,8 @@ create_split_model() {
             sh -c 'printf "FROM %s\nPARAMETER num_ctx %s\nPARAMETER num_gpu %s\n" "$AGNT_BASE" "$AGNT_CTX" "$AGNT_GPU" > /tmp/agnt-split-Modelfile'
 
         if "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" \
-            "$OLLAMA_CONTAINER_BIN" create "$derived" -f /tmp/agnt-split-Modelfile; then
-            echo "[agnt-host] split model ready: $derived"
+            "$OLLAMA_CONTAINER_BIN" create "$derived" -f /tmp/agnt-split-Modelfile >/dev/null 2>&1; then
+            echo "[agnt-host] split model ready: $derived" >&2
         else
             echo "[agnt-host] num_gpu Modelfile creation failed; retrying context-only split model." >&2
             "$CONTAINER_RUNTIME" exec -u root \
@@ -640,19 +640,19 @@ create_split_model() {
                 "$CONTAINER_NAME" \
                 sh -c 'printf "FROM %s\nPARAMETER num_ctx %s\n" "$AGNT_BASE" "$AGNT_CTX" > /tmp/agnt-split-Modelfile'
             "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" \
-                "$OLLAMA_CONTAINER_BIN" create "$derived" -f /tmp/agnt-split-Modelfile
-            echo "[agnt-host] automatic split model ready: $derived"
-            echo "[agnt-host] exact num_gpu setting unavailable; Ollama will split automatically."
+                "$OLLAMA_CONTAINER_BIN" create "$derived" -f /tmp/agnt-split-Modelfile >/dev/null 2>&1
+            echo "[agnt-host] automatic split model ready: $derived" >&2
+            echo "[agnt-host] exact num_gpu setting unavailable; Ollama will split automatically." >&2
         fi
     else
-        echo "[agnt-host] split GPU layers could not be estimated; using Ollama automatic split."
+        echo "[agnt-host] split GPU layers could not be estimated; using Ollama automatic split." >&2
         "$CONTAINER_RUNTIME" exec -u root \
             --env AGNT_BASE="$base" \
             --env AGNT_CTX="$SPLIT_CTX_SIZE" \
             "$CONTAINER_NAME" \
             sh -c 'printf "FROM %s\nPARAMETER num_ctx %s\n" "$AGNT_BASE" "$AGNT_CTX" > /tmp/agnt-split-Modelfile'
         "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" \
-            "$OLLAMA_CONTAINER_BIN" create "$derived" -f /tmp/agnt-split-Modelfile
+            "$OLLAMA_CONTAINER_BIN" create "$derived" -f /tmp/agnt-split-Modelfile >/dev/null 2>&1
     fi
 
     printf '%s' "$derived"
@@ -1498,10 +1498,52 @@ elif [[ "$RUNTIME" == "ollama" ]]; then
     fi
 
     if [[ "$SPLIT_INFERENCE" == "1" && -n "$MODEL" ]]; then
+        BASE_MODEL="$MODEL"
         SPLIT_MODEL="$(create_split_model "$MODEL")"
         if [[ -n "$SPLIT_MODEL" ]]; then
             MODEL="$SPLIT_MODEL"
             echo "[agnt-host] VS Code and CLI model target: $MODEL"
+        fi
+    fi
+
+    if [[ "$CHECK_ONLY" != "1" && "$DRY_RUN" != "1" ]]; then
+        BASE_MODEL="${BASE_MODEL:-${MODEL:-}}"
+        if [[ "$SPLIT_INFERENCE" == "1" && -n "${SPLIT_MODEL:-}" ]]; then
+            BASE_MODEL="${BASE_MODEL:-${AGNT_OLLAMA_MODEL:-}}"
+            MODELS_PRINT="${AGNT_OLLAMA_MODELS:-}"
+            for _model in "$BASE_MODEL" "$SPLIT_MODEL"; do
+                if [[ -n "$_model" ]] \
+                    && ! printf ' %s ' "$MODELS_PRINT" | grep -qF " $_model "; then
+                    MODELS_PRINT="${MODELS_PRINT:+$MODELS_PRINT }$_model"
+                fi
+            done
+        else
+            MODELS_PRINT="${AGNT_OLLAMA_MODELS:-${MODEL:-${AGNT_OLLAMA_MODEL:-}}}"
+        fi
+
+        if [[ -n "$MODELS_PRINT" ]]; then
+            echo
+            echo "── chatLanguageModels.json block (copy to VS Code Manage Language Models) ──"
+            PRINT_CHAT_URL="http://127.0.0.1:11434/v1/chat/completions"
+            if getent hosts agnt-host >/dev/null 2>&1; then
+                PRINT_CHAT_URL="http://agnt-host:11434/v1/chat/completions"
+            elif [[ -f /.dockerenv || -f /run/.containerenv ]]; then
+                if command -v podman >/dev/null 2>&1 && ! command -v docker >/dev/null 2>&1; then
+                    PRINT_CHAT_URL="http://host.containers.internal:11434/v1/chat/completions"
+                else
+                    PRINT_CHAT_URL="http://host.docker.internal:11434/v1/chat/completions"
+                fi
+            fi
+            AGNT_SPLIT_INFERENCE="$SPLIT_INFERENCE" \
+            AGNT_SPLIT_CTX_SIZE="$SPLIT_CTX_SIZE" \
+            AGNT_OLLAMA_SPLIT_MODEL="${SPLIT_MODEL:-}" \
+            AGNT_CHAT_CONTEXT_WINDOW="32768" \
+            "$AGNT_DIR/vscode-setup.sh" \
+                --print-models-json \
+                --chat-url "$PRINT_CHAT_URL" \
+                --models "$MODELS_PRINT" \
+                --context-window 32768
+            echo "── end ──"
         fi
     fi
 
