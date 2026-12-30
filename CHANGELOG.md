@@ -10,6 +10,8 @@
 - fix context window: non-split models keep full context (32768) when split mode is on
 - add --print-models-block for provider-only JSON with no outer []
 - add --ollama-extension-only to remove AGNT customendpoint provider entries safely
+- add host-managed vscode-host-setup.sh for project containers that do not mount AGNT
+- make Ollama.ollama the default VS Code provider path
 - forward split-inference flags through containerise.sh
 - print copy-ready chatLanguageModels.json immediately after Ollama runner setup
 - keep split-model stdout clean so the derived model ID is not polluted

@@ -142,6 +142,14 @@ You do not need to change quantisation or use a different model file. Ollama han
 
 Container setup creates `agnt-host` from `devcontrol/dev-tools:latest`. It does not create or manage project devcontainers.
 
+Configure VS Code from the host, so AGNT does not need to be mounted into every project container:
+
+```bash
+./vscode-host-setup.sh --workspace /absolute/path/to/project --ollama-extension-only
+```
+
+The host wrapper discovers the running project devcontainer through Podman or Docker labels and mounts, copies the setup scripts into the container only when `/opt/agnt/vscode-setup.sh` is unavailable, and runs setup inside that container. It does not install Ollama or Node.js on the host. Use `--customendpoint-fallback` only for a customendpoint provider that is explicitly required; the official Ollama extension is the default.
+
 If `devcontrol/dev-tools:latest` is missing, create or reuse it through dev-control:
 
 ```bash

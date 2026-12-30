@@ -1242,3 +1242,8 @@ else
     echo "  Use container mode: ./install.sh --mode container"
 fi
 echo "  Run the agent: ./agent.sh --workspace $WORKSPACE"
+if [[ "$RUNTIME" == "ollama" ]]; then
+    echo
+    echo "  Configure VS Code from the host (no AGNT checkout mount required):"
+    echo "    ./vscode-host-setup.sh --workspace <project-path> --ollama-extension-only"
+fi

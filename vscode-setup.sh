@@ -39,6 +39,7 @@ Options:
   --print-models-json       print the chatLanguageModels JSON block to stdout without writing files
   --print-models-block      print one provider object, without the outer [] array
   --ollama-extension-only   remove AGNT customendpoint entries and prefer Ollama.ollama
+  --customendpoint-fallback add and maintain AGNT customendpoint entries
   --check
   --dry-run
   -h, --help
@@ -82,7 +83,7 @@ PRINT_MOUNTS=0
 PRINT_CHAT_MODEL=0
 PRINT_MODELS_JSON=0
 PRINT_MODELS_BLOCK=0
-OLLAMA_EXTENSION_ONLY=0
+OLLAMA_EXTENSION_ONLY="${AGNT_VSCODE_OLLAMA_EXTENSION_ONLY:-1}"
 DRY_RUN=0
 
 in_container() {
@@ -183,6 +184,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --ollama-extension-only)
             OLLAMA_EXTENSION_ONLY=1
+            shift
+            ;;
+        --customendpoint-fallback)
+            OLLAMA_EXTENSION_ONLY=0
             shift
             ;;
         --dry-run)
@@ -334,8 +339,12 @@ if [[ "$PRINT_MODELS_JSON" == "1" ]]; then
         echo "vscode-setup.sh: jq is required." >&2
         exit 1
     fi
-    _url="${CHAT_URL:-http://agnt-host:11434/v1/chat/completions}"
-    generate_models_json "$_url" "$MODELS_LIST" "$CONTEXT_WINDOW"
+    if [[ "$OLLAMA_EXTENSION_ONLY" == "1" ]]; then
+        jq -n '[]'
+    else
+        _url="${CHAT_URL:-http://agnt-host:11434/v1/chat/completions}"
+        generate_models_json "$_url" "$MODELS_LIST" "$CONTEXT_WINDOW"
+    fi
     exit 0
 fi
 
@@ -344,8 +353,12 @@ if [[ "$PRINT_MODELS_BLOCK" == "1" ]]; then
         echo "vscode-setup.sh: jq is required." >&2
         exit 1
     fi
-    _url="${CHAT_URL:-http://agnt-host:11434/v1/chat/completions}"
-    generate_models_json "$_url" "$MODELS_LIST" "$CONTEXT_WINDOW" | jq '.[0]'
+    if [[ "$OLLAMA_EXTENSION_ONLY" == "1" ]]; then
+        exit 0
+    else
+        _url="${CHAT_URL:-http://agnt-host:11434/v1/chat/completions}"
+        generate_models_json "$_url" "$MODELS_LIST" "$CONTEXT_WINDOW" | jq '.[0]'
+    fi
     exit 0
 fi
 
@@ -355,17 +368,10 @@ if [[ ! -d "$WORKSPACE" ]]; then
 fi
 WORKSPACE="$(cd -- "$WORKSPACE" && pwd -P)"
 
-if ! in_container; then
-    cat >&2 <<'EOF'
-[vscode-setup] This script must run inside the project devcontainer.
-Open a VS Code terminal inside that container and run:
-  bash AGNT/vscode-setup.sh [options]
-EOF
-    exit 1
-fi
-
 if [[ -z "$CHAT_URL" ]]; then
-    if getent hosts agnt-host >/dev/null 2>&1; then
+    if ! in_container; then
+        CHAT_URL="http://127.0.0.1:11434/v1/chat/completions"
+    elif getent hosts agnt-host >/dev/null 2>&1; then
         CHAT_URL="http://agnt-host:11434/v1/chat/completions"
     else
         case "${AGNT_CONTAINER_RUNTIME:-}" in
@@ -926,13 +932,16 @@ fi
 echo
 echo "VS Code setup complete."
 echo
-echo "── chatLanguageModels.json file (full top-level array) ──"
-generate_models_json "$CHAT_URL" "$MODELS_LIST" "$CONTEXT_WINDOW"
-echo "── end ──"
-echo
-echo "── provider block (no outer [] – for insertion into an existing array) ──"
-generate_models_json "$CHAT_URL" "$MODELS_LIST" "$CONTEXT_WINDOW" | jq '.[0]'
-echo "── end ──"
+if [[ "$OLLAMA_EXTENSION_ONLY" != "1" ]]; then
+    echo "── chatLanguageModels.json file (full top-level array) ──"
+    generate_models_json "$CHAT_URL" "$MODELS_LIST" "$CONTEXT_WINDOW"
+    echo "── end ──"
+    echo
+    echo "── provider block (no outer [] – for insertion into an existing array) ──"
+    generate_models_json "$CHAT_URL" "$MODELS_LIST" "$CONTEXT_WINDOW" | jq '.[0]'
+    echo "── end ──"
+    echo
+fi
 echo
 echo "Written to: $CHAT_MODELS_FILE"
 echo
