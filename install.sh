@@ -31,6 +31,9 @@ Options:
   --workspace PATH
   --model PATH
   --ollama-model NAME
+  --split-inference
+  --split-ctx COUNT
+  --split-gpu-layers COUNT
   --api-url URL
   --clone-llama
   --update-llama
@@ -68,6 +71,7 @@ MODE="${AGNT_MODE:-}"
 WORKSPACE="${AGNT_WORKSPACE:-}"
 MODEL="${AGNT_MODEL:-}"
 OLLAMA_MODEL="${AGNT_OLLAMA_MODEL:-}"
+OLLAMA_MODEL_EXPLICIT=0
 API_URL="${AGNT_API_URL:-}"
 API_URL_EXPLICIT=0
 JOBS="${AGNT_JOBS:-$(nproc 2>/dev/null || printf '4')}"
@@ -96,6 +100,8 @@ AGENT_MODE="${AGNT_AGENT_MODE:-act}"
 ALLOW_UNSUPPORTED_TOOLS="${AGNT_ALLOW_UNSUPPORTED_TOOLS:-0}"
 SPLIT_INFERENCE="${AGNT_SPLIT_INFERENCE:-0}"
 SPLIT_CTX_SIZE="${AGNT_SPLIT_CTX_SIZE:-8192}"
+SPLIT_GPU_LAYERS="${AGNT_SPLIT_GPU_LAYERS:-}"
+SPLIT_MODEL="${AGNT_OLLAMA_SPLIT_MODEL:-}"
 PULL_IMAGE=0
 RECREATE_CONTAINER=0
 CONTAINER_SMOKE=0
@@ -184,6 +190,7 @@ while [[ $# -gt 0 ]]; do
                 exit 2
             }
             OLLAMA_MODEL="$2"
+            OLLAMA_MODEL_EXPLICIT=1
             shift 2
             ;;
         --api-url)
@@ -225,7 +232,23 @@ while [[ $# -gt 0 ]]; do
                 echo "install.sh: --split-ctx requires a token count" >&2
                 exit 2
             }
+            if [[ ! "$2" =~ ^[0-9]+$ ]] || [[ "$2" -lt 1024 ]]; then
+                echo "install.sh: --split-ctx requires an integer of at least 1024" >&2
+                exit 2
+            fi
             SPLIT_CTX_SIZE="$2"
+            shift 2
+            ;;
+        --split-gpu-layers)
+            [[ $# -ge 2 ]] || {
+                echo "install.sh: --split-gpu-layers requires a non-negative layer count" >&2
+                exit 2
+            }
+            if [[ ! "$2" =~ ^[0-9]+$ ]]; then
+                echo "install.sh: --split-gpu-layers requires a non-negative integer" >&2
+                exit 2
+            fi
+            SPLIT_GPU_LAYERS="$2"
             shift 2
             ;;
         --pull-model)
@@ -478,6 +501,15 @@ _agnt_model_layers() {
 # wall-time multiplier for split (GPU+CPU) vs all-in-VRAM inference on this host
 # assumes RTX 8GB (~400 GB/s) vs DDR4 dual-channel 16GB (~40 GB/s) → ratio 10
 # prints e.g. "3.4" or "1" (fits) or "?" (unknown)
+_agnt_split_model_tag() {
+    local base="$1"
+    if [[ "$base" == *:* ]]; then
+        printf '%s:%s-agnt-split' "${base%:*}" "${base##*:}"
+    else
+        printf '%s:latest-agnt-split' "$base"
+    fi
+}
+
 _agnt_split_multiplier() {
     local model_name="${1:-}" vram_mib="${2:-0}" param_b=0
     local tag="${model_name##*:}"
@@ -562,7 +594,8 @@ hf_search_gguf() {
 
 # ── Ollama interactive model selection ───────────────────────────────────────
 
-if [[ "$RUNTIME" == "ollama" && -z "$OLLAMA_MODEL" && "$INTERACTIVE" == "1" && -t 0 ]]; then
+if [[ "$RUNTIME" == "ollama" && "$OLLAMA_MODEL_EXPLICIT" == "0" && "$INTERACTIVE" == "1" && -t 0 ]]; then
+    saved_ollama_model="$OLLAMA_MODEL"
 
     detected_gpu_name="$(_agnt_gpu_name 2>/dev/null || printf 'unknown')"
     detected_vram_mib="$(_agnt_vram_mib 2>/dev/null || printf '0')"
@@ -679,7 +712,7 @@ if [[ "$RUNTIME" == "ollama" && -z "$OLLAMA_MODEL" && "$INTERACTIVE" == "1" && -
 
     case "$ollama_model_choice" in
         "")
-            OLLAMA_MODEL=""
+            OLLAMA_MODEL="$saved_ollama_model"
             ;;
         h | H)
             read -r -p "HuggingFace search query [coding gguf]: " hf_query_input
@@ -687,13 +720,16 @@ if [[ "$RUNTIME" == "ollama" && -z "$OLLAMA_MODEL" && "$INTERACTIVE" == "1" && -
             echo
             read -r -p "Ollama model name or hf.co/... path (blank to skip): " hf_model_choice
             OLLAMA_MODEL="${hf_model_choice:-}"
+            [[ -n "$OLLAMA_MODEL" ]] && PULL_MODEL=1
             ;;
         c | C)
             read -r -p "Custom Ollama model name: " custom_ollama_model
             OLLAMA_MODEL="${custom_ollama_model:-}"
+            [[ -n "$OLLAMA_MODEL" ]] && PULL_MODEL=1
             ;;
         *[!0-9]*)
             OLLAMA_MODEL="$ollama_model_choice"
+            PULL_MODEL=1
             ;;
         *)
             selection_index=$((ollama_model_choice - 1))
@@ -982,6 +1018,12 @@ save_configuration() {
         shell_export AGNT_ALLOW_UNSUPPORTED_TOOLS "$ALLOW_UNSUPPORTED_TOOLS"
         shell_export AGNT_SPLIT_INFERENCE "$SPLIT_INFERENCE"
         shell_export AGNT_SPLIT_CTX_SIZE "$SPLIT_CTX_SIZE"
+        shell_export AGNT_SPLIT_GPU_LAYERS "$SPLIT_GPU_LAYERS"
+        SPLIT_MODEL=""
+        if [[ "$SPLIT_INFERENCE" == "1" && -n "$OLLAMA_MODEL" ]]; then
+            SPLIT_MODEL="$(_agnt_split_model_tag "$OLLAMA_MODEL")"
+        fi
+        shell_export AGNT_OLLAMA_SPLIT_MODEL "$SPLIT_MODEL"
     } >"$REPO_CONFIG"
 
     cp -- "$REPO_CONFIG" "$USER_CONFIG"

@@ -88,7 +88,7 @@ For the hardware in this example (RTX 8 GB VRAM, 2×8 GB system RAM):
 | qwen3-coder:8b | `[fits]` – 5.2 GB ✓ recommended |
 | qwen2.5-coder:7b | `[fits]` – 4.7 GB ✓ |
 
-Leaving the model selection blank uses whatever model is already in the container model store.
+Interactive selection overrides a saved `AGNT_OLLAMA_MODEL`; leaving the model selection blank keeps the saved model. Pass `--ollama-model NAME` to suppress the menu and select a model non-interactively.
 
 ### Split inference mode
 
@@ -100,6 +100,8 @@ Enable split inference to run a larger model at a time penalty:
 ./install.sh --interactive --split-inference
 # or combined with a specific context window size:
 ./install.sh --interactive --split-inference --split-ctx 8192
+# or override the estimated GPU layer count:
+./install.sh --interactive --split-inference --split-gpu-layers 29
 ```
 
 The interactive model menu then replaces `[large]` and `[tight]` labels with a measured time multiplier per model:
@@ -121,11 +123,15 @@ For the RTX 8 GB / 16 GB DDR4 reference system:
 | Model | Layers on GPU / CPU | Estimated speed |
 |---|---|---|
 | qwen3-coder:30b | 16 / 32 | ~7× slower than a 7B in VRAM |
-| devstral (24B) | 16 / 32 | ~6× slower |
+| devstral (24B) | ~20 / 28 | ~5.2× slower |
 | qwen3-coder:14b | 29 / 11 | ~3.4× slower |
 | qwen3-coder:8b | fits entirely | baseline |
 
+When split inference creates a derived model, it uses a tag such as `qwen3-coder:14b-agnt-split`. The derived tag is created from the original Ollama model and carries `PARAMETER num_ctx 8192` plus `PARAMETER num_gpu 29` when that parameter is accepted by the installed Ollama version. If Ollama rejects `num_gpu`, AGNT retries with context-only settings and Ollama performs automatic split scheduling. The VS Code model entry uses the derived tag while the runner retains the original tag for explicit pulls.
+
 Enable split inference globally by setting `AGNT_SPLIT_INFERENCE=1` in your user config (`~/.config/agnt/config.env`) or in the repo `config.env`. Use `AGNT_SPLIT_CTX_SIZE=8192` to override the context window for the VS Code model entry (smaller context = less KV cache VRAM = more layers on GPU).
+
+Set `AGNT_SPLIT_GPU_LAYERS=29` to override estimated GPU layers, or pass `--split-gpu-layers 29`. Use `0` for CPU-only, `-1` is not accepted by the AGNT validation but the derived context-only fallback asks Ollama to decide automatically.
 
 **What the runner actually changes when split mode is on:**
 - `OLLAMA_GPU_OVERHEAD=0` removes Ollama's default VRAM reservation (~500 MB), giving those layers back to the model.

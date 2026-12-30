@@ -53,7 +53,11 @@ EOF
 }
 
 WORKSPACE="${AGNT_WORKSPACE:-$PWD}"
-MODEL="${AGNT_OLLAMA_MODEL:-mistral}"
+if [[ "${AGNT_SPLIT_INFERENCE:-0}" == "1" && -n "${AGNT_OLLAMA_SPLIT_MODEL:-}" ]]; then
+    MODEL="${AGNT_OLLAMA_SPLIT_MODEL}"
+else
+    MODEL="${AGNT_OLLAMA_MODEL:-mistral}"
+fi
 if [[ "${AGNT_SPLIT_INFERENCE:-0}" == "1" && -z "${AGNT_CHAT_CONTEXT_WINDOW:-}" ]]; then
     CONTEXT_WINDOW="${AGNT_SPLIT_CTX_SIZE:-8192}"
 else

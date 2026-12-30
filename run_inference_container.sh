@@ -57,6 +57,9 @@ Options:
   --pull-image
   --install-ollama
   --pull-model
+  --split-inference
+  --split-ctx COUNT
+  --split-gpu-layers COUNT
   --build-llama
   --recreate
   --stop
@@ -80,6 +83,9 @@ Environment:
   AGNT_OLLAMA_PORT         Ollama host port (default: 11434)
   AGNT_GPU                 none, auto, nvidia or amd
   AGNT_NETWORK             AGNT private container network (default: agnt)
+  AGNT_SPLIT_INFERENCE     0 or 1; create a derived GPU/CPU split model
+  AGNT_SPLIT_CTX_SIZE      Context length for split-mode derived models
+  AGNT_SPLIT_GPU_LAYERS    Optional exact GPU layer count; blank means estimate
 
 The script reuses devcontrol/dev-tools:latest. It adds no resource flags.
 Image pulling and model loading remain explicit operator actions.
@@ -94,6 +100,9 @@ MODEL="${AGNT_MODEL:-${AGNT_OLLAMA_MODEL:-}}"
 API_URL="${AGNT_API_URL:-}"
 GPU="${AGNT_GPU:-auto}"
 CONTAINER_NETWORK="${AGNT_NETWORK:-agnt}"
+SPLIT_INFERENCE="${AGNT_SPLIT_INFERENCE:-0}"
+SPLIT_CTX_SIZE="${AGNT_SPLIT_CTX_SIZE:-8192}"
+SPLIT_GPU_LAYERS="${AGNT_SPLIT_GPU_LAYERS:-}"
 PULL_IMAGE=0
 INSTALL_OLLAMA=0
 PULL_MODEL=0
@@ -194,6 +203,34 @@ while [[ $# -gt 0 ]]; do
         --pull-model)
             PULL_MODEL=1
             shift
+            ;;
+        --split-inference)
+            SPLIT_INFERENCE=1
+            shift
+            ;;
+        --split-ctx)
+            [[ $# -ge 2 ]] || {
+                echo "run_inference_container.sh: --split-ctx requires a token count" >&2
+                exit 2
+            }
+            if [[ ! "$2" =~ ^[0-9]+$ ]] || [[ "$2" -lt 1024 ]]; then
+                echo "run_inference_container.sh: --split-ctx requires an integer of at least 1024" >&2
+                exit 2
+            fi
+            SPLIT_CTX_SIZE="$2"
+            shift 2
+            ;;
+        --split-gpu-layers)
+            [[ $# -ge 2 ]] || {
+                echo "run_inference_container.sh: --split-gpu-layers requires a non-negative layer count" >&2
+                exit 2
+            }
+            if [[ ! "$2" =~ ^[0-9]+$ ]]; then
+                echo "run_inference_container.sh: --split-gpu-layers requires a non-negative integer" >&2
+                exit 2
+            fi
+            SPLIT_GPU_LAYERS="$2"
+            shift 2
             ;;
         --build-llama)
             BUILD_LLAMA=1
@@ -502,6 +539,124 @@ ollama_model_supports_tools() {
             http://127.0.0.1:11434/api/show 2>/dev/null
     )" || return 2
     jq -e '.capabilities | index("tools")' >/dev/null 2>&1 <<<"$show_body"
+}
+
+split_model_tag() {
+    local base="$1"
+    if [[ "$base" == *:* ]]; then
+        printf '%s:%s-agnt-split' "${base%:*}" "${base##*:}"
+    else
+        printf '%s:latest-agnt-split' "$base"
+    fi
+}
+
+split_model_param_b() {
+    local model_name="$1"
+    local tag="${model_name##*:}"
+    local param_b=0
+    if [[ "$tag" =~ ^([0-9]+)[bB] ]]; then
+        param_b="${BASH_REMATCH[1]}"
+    fi
+    case "$model_name" in
+        devstral | devstral:* | devstral-*) param_b=24 ;;
+        mistral | mistral:* | mistral-*) param_b=7 ;;
+        codestral | codestral:* | codestral-*) param_b=22 ;;
+    esac
+    printf '%s' "$param_b"
+}
+
+split_model_layers() {
+    local param_b="$1"
+    if [[ "$param_b" -le 8 ]]; then
+        printf '32'
+    elif [[ "$param_b" -le 14 ]]; then
+        printf '40'
+    elif [[ "$param_b" -le 30 ]]; then
+        printf '48'
+    elif [[ "$param_b" -le 72 ]]; then
+        printf '80'
+    else
+        printf '96'
+    fi
+}
+
+split_estimated_gpu_layers() {
+    local model="$1"
+    local vram_mib="$2"
+    local param_b
+    param_b="$(split_model_param_b "$model")"
+    if [[ "$param_b" -eq 0 || "$vram_mib" -eq 0 ]]; then
+        printf '-1'
+        return 0
+    fi
+    local weight_mib=$((param_b * 650))
+    local layer_count
+    layer_count="$(split_model_layers "$param_b")"
+    local layer_mib=$((weight_mib / layer_count))
+    local usable_vram=$((vram_mib - 1500))
+    if [[ "$usable_vram" -le 0 ]]; then
+        printf '0'
+        return 0
+    fi
+    local gpu_layers=$((usable_vram / layer_mib))
+    if [[ "$gpu_layers" -gt "$layer_count" ]]; then
+        gpu_layers="$layer_count"
+    fi
+    printf '%s' "$gpu_layers"
+}
+
+create_split_model() {
+    local base="$1"
+    local derived
+    derived="$(split_model_tag "$base")"
+    local gpu_layers="$SPLIT_GPU_LAYERS"
+    if [[ -z "$gpu_layers" ]]; then
+        local vram_mib=0
+        vram_mib="$(
+            "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" \
+                sh -c 'nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d " "' \
+                2>/dev/null || printf '0'
+        )"
+        gpu_layers="$(split_estimated_gpu_layers "$base" "${vram_mib:-0}")"
+    fi
+
+    if [[ "$gpu_layers" =~ ^[0-9]+$ ]]; then
+        echo "[agnt-host] creating split model: $derived"
+        echo "[agnt-host] split settings: base=$base context=$SPLIT_CTX_SIZE gpu_layers=$gpu_layers"
+        "$CONTAINER_RUNTIME" exec -u root \
+            --env AGNT_BASE="$base" \
+            --env AGNT_CTX="$SPLIT_CTX_SIZE" \
+            --env AGNT_GPU="$gpu_layers" \
+            "$CONTAINER_NAME" \
+            sh -c 'printf "FROM %s\nPARAMETER num_ctx %s\nPARAMETER num_gpu %s\n" "$AGNT_BASE" "$AGNT_CTX" "$AGNT_GPU" > /tmp/agnt-split-Modelfile'
+
+        if "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" \
+            "$OLLAMA_CONTAINER_BIN" create "$derived" -f /tmp/agnt-split-Modelfile; then
+            echo "[agnt-host] split model ready: $derived"
+        else
+            echo "[agnt-host] num_gpu Modelfile creation failed; retrying context-only split model." >&2
+            "$CONTAINER_RUNTIME" exec -u root \
+                --env AGNT_BASE="$base" \
+                --env AGNT_CTX="$SPLIT_CTX_SIZE" \
+                "$CONTAINER_NAME" \
+                sh -c 'printf "FROM %s\nPARAMETER num_ctx %s\n" "$AGNT_BASE" "$AGNT_CTX" > /tmp/agnt-split-Modelfile'
+            "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" \
+                "$OLLAMA_CONTAINER_BIN" create "$derived" -f /tmp/agnt-split-Modelfile
+            echo "[agnt-host] automatic split model ready: $derived"
+            echo "[agnt-host] exact num_gpu setting unavailable; Ollama will split automatically."
+        fi
+    else
+        echo "[agnt-host] split GPU layers could not be estimated; using Ollama automatic split."
+        "$CONTAINER_RUNTIME" exec -u root \
+            --env AGNT_BASE="$base" \
+            --env AGNT_CTX="$SPLIT_CTX_SIZE" \
+            "$CONTAINER_NAME" \
+            sh -c 'printf "FROM %s\nPARAMETER num_ctx %s\n" "$AGNT_BASE" "$AGNT_CTX" > /tmp/agnt-split-Modelfile'
+        "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" \
+            "$OLLAMA_CONTAINER_BIN" create "$derived" -f /tmp/agnt-split-Modelfile
+    fi
+
+    printf '%s' "$derived"
 }
 
 install_cached_ollama_runtime() {
@@ -1284,9 +1439,9 @@ elif [[ "$RUNTIME" == "ollama" ]]; then
             || echo "unavailable"' 2>/dev/null || printf 'unavailable')"
     echo "[agnt-host] GPU: $_container_gpu_line"
     mkdir -p -- "$AGNT_DIR/runtime"
-    printf 'runner_start: %s\ncontainer: %s\ngpu: %s\nollama_model: %s\n' \
+    printf 'runner_start: %s\ncontainer: %s\ngpu: %s\nollama_model: %s\nsplit_inference: %s\nsplit_ctx_size: %s\nsplit_gpu_layers: %s\n' \
         "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$CONTAINER_NAME" \
-        "$_container_gpu_line" "${MODEL:-none}" \
+        "$_container_gpu_line" "${MODEL:-none}" "$SPLIT_INFERENCE" "$SPLIT_CTX_SIZE" "${SPLIT_GPU_LAYERS:-auto}" \
         >>"$AGNT_DIR/runtime/resources.log"
 
     if ! "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" curl -fsS --max-time 2 http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
@@ -1300,6 +1455,7 @@ elif [[ "$RUNTIME" == "ollama" ]]; then
                 --env OLLAMA_GPU_OVERHEAD=0
                 --env OLLAMA_MAX_LOADED_MODELS=1
                 --env OLLAMA_NUM_PARALLEL=1
+                --env "OLLAMA_CONTEXT_LENGTH=$SPLIT_CTX_SIZE"
             )
             echo "[agnt-host] split mode: OLLAMA_GPU_OVERHEAD=0  OLLAMA_MAX_LOADED_MODELS=1"
         fi
@@ -1339,6 +1495,14 @@ elif [[ "$RUNTIME" == "ollama" ]]; then
                 exit 1
             fi
             echo "[agnt-host] Ollama model verified: $MODEL"
+        fi
+    fi
+
+    if [[ "$SPLIT_INFERENCE" == "1" && -n "$MODEL" ]]; then
+        SPLIT_MODEL="$(create_split_model "$MODEL")"
+        if [[ -n "$SPLIT_MODEL" ]]; then
+            MODEL="$SPLIT_MODEL"
+            echo "[agnt-host] VS Code and CLI model target: $MODEL"
         fi
     fi
 
