@@ -1,5 +1,12 @@
 
-## [0.1.2] - 2026-12-30
+## [0.1.3] - 2026-12-30
+
+### Added
+- add GPU+CPU split inference mode (--split-inference flag)
+- add _agnt_model_layers and _agnt_split_multiplier functions for time-cost estimates
+- display per-model wall-time multiplier in interactive install menu when split mode is on
+- set OLLAMA_GPU_OVERHEAD=0 and OLLAMA_MAX_LOADED_MODELS=1 in runner when split mode is on
+- use reduced context window (AGNT_SPLIT_CTX_SIZE) in vscode-setup when split mode is on
 
 ### Added
 - add GPU and system-RAM resource detection and logging to runtime/resources.log

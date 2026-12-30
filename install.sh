@@ -94,6 +94,8 @@ APPROVAL_MODE="${AGNT_APPROVAL_MODE:-ask}"
 MCP_ALLOW_EXEC="${AGNT_MCP_ALLOW_EXEC:-0}"
 AGENT_MODE="${AGNT_AGENT_MODE:-act}"
 ALLOW_UNSUPPORTED_TOOLS="${AGNT_ALLOW_UNSUPPORTED_TOOLS:-0}"
+SPLIT_INFERENCE="${AGNT_SPLIT_INFERENCE:-0}"
+SPLIT_CTX_SIZE="${AGNT_SPLIT_CTX_SIZE:-8192}"
 PULL_IMAGE=0
 RECREATE_CONTAINER=0
 CONTAINER_SMOKE=0
@@ -213,6 +215,18 @@ while [[ $# -gt 0 ]]; do
         --install-ollama)
             INSTALL_OLLAMA=1
             shift
+            ;;
+        --split-inference)
+            SPLIT_INFERENCE=1
+            shift
+            ;;
+        --split-ctx)
+            [[ $# -ge 2 ]] || {
+                echo "install.sh: --split-ctx requires a token count" >&2
+                exit 2
+            }
+            SPLIT_CTX_SIZE="$2"
+            shift 2
             ;;
         --pull-model)
             PULL_MODEL=1
@@ -450,6 +464,49 @@ _agnt_ram_mib() {
         || printf '0'
 }
 
+# approximate transformer layer count by parameter class
+_agnt_model_layers() {
+    local param_b="${1:-0}"
+    if   [[ "$param_b" -le 8  ]]; then printf '32'
+    elif [[ "$param_b" -le 14 ]]; then printf '40'
+    elif [[ "$param_b" -le 30 ]]; then printf '48'
+    elif [[ "$param_b" -le 72 ]]; then printf '80'
+    else                                printf '96'
+    fi
+}
+
+# wall-time multiplier for split (GPU+CPU) vs all-in-VRAM inference on this host
+# assumes RTX 8GB (~400 GB/s) vs DDR4 dual-channel 16GB (~40 GB/s) → ratio 10
+# prints e.g. "3.4" or "1" (fits) or "?" (unknown)
+_agnt_split_multiplier() {
+    local model_name="${1:-}" vram_mib="${2:-0}" param_b=0
+    local tag="${model_name##*:}"
+    [[ "$tag" =~ ^([0-9]+)[bB] ]] && param_b="${BASH_REMATCH[1]}"
+    case "$model_name" in
+        devstral | devstral:latest)   param_b=24 ;;
+        mistral | mistral:latest)     param_b=7  ;;
+        codestral | codestral:latest) param_b=22 ;;
+    esac
+    [[ "$param_b" -eq 0 || "$vram_mib" -eq 0 ]] && { printf '?'; return 0; }
+
+    local weight_mib=$(( param_b * 650 ))
+    local layers
+    layers="$(_agnt_model_layers "$param_b")"
+    local layer_mib=$(( weight_mib / layers ))
+    local for_weights=$(( vram_mib - 1500 ))   # 1500 MiB reserved for KV cache
+    [[ "$for_weights" -le 0 ]] && { printf '?'; return 0; }
+
+    local gpu_l=$(( for_weights / layer_mib ))
+    [[ "$gpu_l" -ge "$layers" ]] && { printf '1'; return 0; }  # already fits
+    [[ "$gpu_l" -le 0 ]]         && { printf '50'; return 0; } # pure CPU
+    local cpu_l=$(( layers - gpu_l ))
+    # multiplier = (gpu_l + cpu_l * bandwidth_ratio) / layers  (*10 for one decimal)
+    local num=$(( (gpu_l + cpu_l * 10) * 10 ))
+    local mult_x10=$(( num / layers ))
+    printf '%d.%d' "$(( mult_x10 / 10 ))" "$(( mult_x10 % 10 ))"
+    return 0
+}
+
 # prints one of [fits] [tight] [large] or nothing when size is unknown
 _agnt_vram_label() {
     local model_name="${1:-}" vram_mib="${2:-0}" param_b=0
@@ -557,7 +614,14 @@ if [[ "$RUNTIME" == "ollama" && -z "$OLLAMA_MODEL" && "$INTERACTIVE" == "1" && -
         printf '  RAM : %s MiB\n' "$detected_ram_mib"
     fi
     echo
-    printf 'Tool-capable coding models  ([fits]=in VRAM  [tight]=borderline  [large]=needs CPU offload):\n'
+    if [[ "$SPLIT_INFERENCE" == "1" ]]; then
+        printf '  Split inference: ON  (GPU+CPU layer split, OLLAMA_GPU_OVERHEAD=0)\n'
+        printf '  Context window : %s tokens (saves VRAM for model layers)\n' "$SPLIT_CTX_SIZE"
+        printf 'Tool-capable coding models  ([fits]=in VRAM  [split ~Nx]=GPU+CPU split, Nx slower):\n'
+    else
+        printf 'Tool-capable coding models  ([fits]=in VRAM  [tight]=borderline  [large]=needs CPU offload):\n'
+        printf '  Tip: add --split-inference to run larger models using GPU+CPU layer split.\n'
+    fi
 
     for curated_entry in "${curated_models[@]}"; do
         curated_name="${curated_entry%%|*}"
@@ -568,6 +632,14 @@ if [[ "$RUNTIME" == "ollama" && -z "$OLLAMA_MODEL" && "$INTERACTIVE" == "1" && -
             curated_pull=0
         fi
         vram_note="$(_agnt_vram_label "$curated_name" "$detected_vram_mib")"
+        if [[ "$SPLIT_INFERENCE" == "1" && "$vram_note" != " [fits]" && -n "$vram_note" ]]; then
+            _mult="$(_agnt_split_multiplier "$curated_name" "$detected_vram_mib")"
+            if [[ "$_mult" == "1" || "$_mult" == "1.0" ]]; then
+                vram_note=" [fits]"
+            else
+                vram_note=" [split ~${_mult}x slower]"
+            fi
+        fi
         dl_note=""; [[ "$curated_pull" == "0" ]] && dl_note=" [downloaded]"
         printf '  %d) %-32s%s%s\n     %s\n' \
             "$menu_index" "$curated_name" "$vram_note" "$dl_note" "$curated_desc"
@@ -586,6 +658,12 @@ if [[ "$RUNTIME" == "ollama" && -z "$OLLAMA_MODEL" && "$INTERACTIVE" == "1" && -
             done
             [[ "$already_listed" == "1" ]] && continue
             vram_note="$(_agnt_vram_label "$downloaded_entry" "$detected_vram_mib")"
+            if [[ "$SPLIT_INFERENCE" == "1" && "$vram_note" != " [fits]" && -n "$vram_note" ]]; then
+                _mult="$(_agnt_split_multiplier "$downloaded_entry" "$detected_vram_mib")"
+                if [[ "$_mult" != "1" && "$_mult" != "1.0" ]]; then
+                    vram_note=" [split ~${_mult}x slower]"
+                fi
+            fi
             printf '  %d) %s%s\n' "$menu_index" "$downloaded_entry" "$vram_note"
             menu_values+=("$downloaded_entry")
             menu_pull+=("0")
@@ -902,6 +980,8 @@ save_configuration() {
         shell_export AGNT_MCP_ALLOW_EXEC "$MCP_ALLOW_EXEC"
         shell_export AGNT_AGENT_MODE "$AGENT_MODE"
         shell_export AGNT_ALLOW_UNSUPPORTED_TOOLS "$ALLOW_UNSUPPORTED_TOOLS"
+        shell_export AGNT_SPLIT_INFERENCE "$SPLIT_INFERENCE"
+        shell_export AGNT_SPLIT_CTX_SIZE "$SPLIT_CTX_SIZE"
     } >"$REPO_CONFIG"
 
     cp -- "$REPO_CONFIG" "$USER_CONFIG"

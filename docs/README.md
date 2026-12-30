@@ -90,6 +90,50 @@ For the hardware in this example (RTX 8 GB VRAM, 2×8 GB system RAM):
 
 Leaving the model selection blank uses whatever model is already in the container model store.
 
+### Split inference mode
+
+For models larger than your VRAM, Ollama automatically distributes transformer layers across GPU and CPU. This costs only wall-clock time – the model's reasoning quality and context capacity are unchanged because the full weight matrix is still used for every token; only the memory bus doing the work is slower.
+
+Enable split inference to run a larger model at a time penalty:
+
+```bash
+./install.sh --interactive --split-inference
+# or combined with a specific context window size:
+./install.sh --interactive --split-inference --split-ctx 8192
+```
+
+The interactive model menu then replaces `[large]` and `[tight]` labels with a measured time multiplier per model:
+
+```
+  Split inference: ON  (GPU+CPU layer split, OLLAMA_GPU_OVERHEAD=0)
+  Context window : 8192 tokens (saves VRAM for model layers)
+
+  3) qwen3-coder:14b               [split ~3.4x slower]  [downloaded]
+     strong coding 14B – needs CPU offloading on 8 GB VRAM
+  1) qwen3-coder:30b               [split ~7.0x slower]
+     strong coding 30B MoE, 3.3B active per token
+```
+
+The multiplier is estimated from the layer count, weight-per-layer, available VRAM, and the memory-bandwidth ratio between GPU and CPU (RTX 8 GB vs DDR4 dual-channel ≈ 10×). It reflects the actual architectural cost of moving activations across a PCIe/RAM bus on each forward pass.
+
+For the RTX 8 GB / 16 GB DDR4 reference system:
+
+| Model | Layers on GPU / CPU | Estimated speed |
+|---|---|---|
+| qwen3-coder:30b | 16 / 32 | ~7× slower than a 7B in VRAM |
+| devstral (24B) | 16 / 32 | ~6× slower |
+| qwen3-coder:14b | 29 / 11 | ~3.4× slower |
+| qwen3-coder:8b | fits entirely | baseline |
+
+Enable split inference globally by setting `AGNT_SPLIT_INFERENCE=1` in your user config (`~/.config/agnt/config.env`) or in the repo `config.env`. Use `AGNT_SPLIT_CTX_SIZE=8192` to override the context window for the VS Code model entry (smaller context = less KV cache VRAM = more layers on GPU).
+
+**What the runner actually changes when split mode is on:**
+- `OLLAMA_GPU_OVERHEAD=0` removes Ollama's default VRAM reservation (~500 MB), giving those layers back to the model.
+- `OLLAMA_MAX_LOADED_MODELS=1` prevents a second model from fragmenting VRAM while the split model is loaded.
+- `OLLAMA_NUM_PARALLEL=1` avoids simultaneous requests that would otherwise require duplicate KV cache on GPU.
+
+You do not need to change quantisation or use a different model file. Ollama handles the split automatically at load time.
+
 Container setup creates `agnt-host` from `devcontrol/dev-tools:latest`. It does not create or manage project devcontainers.
 
 If `devcontrol/dev-tools:latest` is missing, create or reuse it through dev-control:

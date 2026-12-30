@@ -1291,9 +1291,20 @@ elif [[ "$RUNTIME" == "ollama" ]]; then
 
     if ! "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" curl -fsS --max-time 2 http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
         echo "[agnt-host] starting Ollama API on 127.0.0.1:11434"
-        "$CONTAINER_RUNTIME" exec -d \
-            -u root \
-            --env OLLAMA_HOST=0.0.0.0:11434 \
+        declare -a _ollama_serve_env=(
+            --env OLLAMA_HOST=0.0.0.0:11434
+        )
+        if [[ "${AGNT_SPLIT_INFERENCE:-0}" == "1" ]]; then
+            # maximise GPU layer count and prevent multi-model VRAM fragmentation
+            _ollama_serve_env+=(
+                --env OLLAMA_GPU_OVERHEAD=0
+                --env OLLAMA_MAX_LOADED_MODELS=1
+                --env OLLAMA_NUM_PARALLEL=1
+            )
+            echo "[agnt-host] split mode: OLLAMA_GPU_OVERHEAD=0  OLLAMA_MAX_LOADED_MODELS=1"
+        fi
+        "$CONTAINER_RUNTIME" exec -d -u root \
+            "${_ollama_serve_env[@]}" \
             "$CONTAINER_NAME" \
             "$OLLAMA_CONTAINER_BIN" serve
     else
