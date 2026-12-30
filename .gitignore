@@ -3,6 +3,7 @@
 **/cache/
 **/sessions/
 **/output/
+runtime/resources.log
 **/mcp_server.log
 **/.env
 **/config.env

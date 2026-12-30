@@ -2,12 +2,11 @@
 ## [0.1.2] - 2026-12-30
 
 ### Added
-- add an interactive Ollama model menu with predownloaded model selection
-- register runner models through the official Ollama VS Code extension and ollama.endpoint
-
-### Changed
-- keep the customendpoint registration as the remote Copilot harness fallback
-- demote agent.sh to the optional CLI path; the VS Code chat loop is the Agent Host
+- add GPU and system-RAM resource detection and logging to runtime/resources.log
+- add HuggingFace public GGUF model browser (no credentials) to the install model menu
+- add VRAM-fit labels to the interactive Ollama model menu
+- extend curated model list to 8 tool-capable entries
+- log detected GPU inside the runner container at Ollama start
 
 ## [0.1.1] - 2026-12-25
 

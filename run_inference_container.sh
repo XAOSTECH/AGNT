@@ -1277,6 +1277,18 @@ elif [[ "$RUNTIME" == "ollama" ]]; then
     echo "[agnt-host] Ollama binary: $OLLAMA_CONTAINER_BIN"
     echo "[agnt-host] persistent model cache: $OLLAMA_MODELS_DIR -> /root/.ollama"
 
+    # log GPU resources detected inside the runner container
+    _container_gpu_line="$("$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" \
+        sh -c 'command -v nvidia-smi >/dev/null 2>&1 \
+            && nvidia-smi --query-gpu=name,memory.total --format=csv,noheader 2>/dev/null \
+            || echo "unavailable"' 2>/dev/null || printf 'unavailable')"
+    echo "[agnt-host] GPU: $_container_gpu_line"
+    mkdir -p -- "$AGNT_DIR/runtime"
+    printf 'runner_start: %s\ncontainer: %s\ngpu: %s\nollama_model: %s\n' \
+        "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$CONTAINER_NAME" \
+        "$_container_gpu_line" "${MODEL:-none}" \
+        >>"$AGNT_DIR/runtime/resources.log"
+
     if ! "$CONTAINER_RUNTIME" exec -u root "$CONTAINER_NAME" curl -fsS --max-time 2 http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
         echo "[agnt-host] starting Ollama API on 127.0.0.1:11434"
         "$CONTAINER_RUNTIME" exec -d \

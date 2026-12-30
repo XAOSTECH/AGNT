@@ -415,7 +415,108 @@ case "$RUNTIME" in
         ;;
 esac
 
+# ── GPU and system-RAM resource detection ────────────────────────────────────
+
+_agnt_gpu_name() {
+    if command -v nvidia-smi >/dev/null 2>&1 \
+        && nvidia-smi --query-gpu=name --format=csv,noheader >/dev/null 2>&1; then
+        nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null \
+            | head -1 | sed 's/^[[:space:]]*//'
+        return 0
+    fi
+    if command -v lspci >/dev/null 2>&1; then
+        lspci 2>/dev/null \
+            | grep -Ei 'VGA compatible|3D controller' \
+            | sed 's/.*: //' | head -1 || true
+        return 0
+    fi
+    printf 'unknown'
+}
+
+_agnt_vram_mib() {
+    if command -v nvidia-smi >/dev/null 2>&1 \
+        && nvidia-smi --query-gpu=memory.total \
+            --format=csv,noheader,nounits >/dev/null 2>&1; then
+        nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null \
+            | head -1 | tr -d ' '
+        return 0
+    fi
+    printf '0'
+}
+
+_agnt_ram_mib() {
+    [[ -f /proc/meminfo ]] \
+        && awk '/MemTotal/{printf "%d", $2/1024}' /proc/meminfo 2>/dev/null \
+        || printf '0'
+}
+
+# prints one of [fits] [tight] [large] or nothing when size is unknown
+_agnt_vram_label() {
+    local model_name="${1:-}" vram_mib="${2:-0}" param_b=0
+    local tag="${model_name##*:}"
+    [[ "$tag" =~ ^([0-9]+)[bB] ]] && param_b="${BASH_REMATCH[1]}"
+    case "$model_name" in
+        devstral | devstral:latest)   param_b=24 ;;
+        mistral | mistral:latest)     param_b=7  ;;
+        codestral | codestral:latest) param_b=22 ;;
+    esac
+    if [[ "$param_b" -eq 0 || "$vram_mib" -eq 0 ]]; then printf ''; return 0; fi
+    local needed=$(( param_b * 650 ))
+    local delta=$(( vram_mib - needed ))
+    if   [[ "$delta" -ge 1500 ]]; then printf ' [fits]'
+    elif [[ "$delta" -ge -2000 ]]; then printf ' [tight]'
+    else                               printf ' [large]'
+    fi
+    return 0
+}
+
+# browse HuggingFace public GGUF catalogue (no credentials required)
+hf_search_gguf() {
+    local query="${1:-coding}" vram_mib="${2:-0}" limit=12
+    command -v jq   >/dev/null 2>&1 || { echo "jq required."  >&2; return 1; }
+    command -v curl >/dev/null 2>&1 || { echo "curl required." >&2; return 1; }
+    local enc
+    enc="$(jq -rn --arg q "$query" '$q | @uri' 2>/dev/null \
+        || printf '%s' "$query" | sed 's/ /%20/g')"
+    local url="https://huggingface.co/api/models?search=${enc}&filter=gguf&sort=likes&limit=${limit}"
+    printf '\nSearching HuggingFace public API (no credentials needed):\n%s\n\n' "$url"
+    local response
+    response="$(curl -fsS --max-time 20 "$url" 2>/dev/null)" || {
+        echo "HuggingFace API unavailable – check network." >&2; return 1
+    }
+    if ! jq -e 'type == "array" and length > 0' >/dev/null 2>&1 <<<"$response"; then
+        echo "No GGUF models found for that query." >&2; return 1
+    fi
+    printf '%-52s  %6s  %9s  %s\n' "MODEL" "LIKES" "DOWNLOADS" "VRAM"
+    printf '%-52s  %6s  %9s  %s\n' "-----" "-----" "---------" "----"
+    local model_lines
+    model_lines="$(jq -r \
+        '.[] | [.id, (.likes // 0 | tostring), (.downloads // 0 | tostring)] | @tsv' \
+        <<<"$response" 2>/dev/null)" || true
+    while IFS=$'\t' read -r hf_id hf_likes hf_dl; do
+        local lbl
+        lbl="$(_agnt_vram_label "$hf_id" "$vram_mib")"
+        printf '%-52s  %6s  %9s  %s\n' "$hf_id" "$hf_likes" "$hf_dl" "${lbl# }"
+    done <<<"$model_lines"
+    printf '\nTo use a HuggingFace GGUF in Ollama:\n'
+    printf '  ollama run hf.co/OWNER/REPO:filename-without-ext\n'
+    return 0
+}
+
+# ── Ollama interactive model selection ───────────────────────────────────────
+
 if [[ "$RUNTIME" == "ollama" && -z "$OLLAMA_MODEL" && "$INTERACTIVE" == "1" && -t 0 ]]; then
+
+    detected_gpu_name="$(_agnt_gpu_name 2>/dev/null || printf 'unknown')"
+    detected_vram_mib="$(_agnt_vram_mib 2>/dev/null || printf '0')"
+    detected_ram_mib="$(_agnt_ram_mib   2>/dev/null || printf '0')"
+
+    mkdir -p -- "$AGNT_DIR/runtime"
+    printf 'detected: %s\ngpu: %s\nvram_mib: %s\nram_mib: %s\n' \
+        "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
+        "$detected_gpu_name" "$detected_vram_mib" "$detected_ram_mib" \
+        >"$AGNT_DIR/runtime/resources.log"
+
     ollama_models_dir="${AGNT_OLLAMA_MODELS_DIR:-$AGNT_DIR/models/ollama}"
     manifests_root="$ollama_models_dir/models/manifests"
     declare -a downloaded_models=()
@@ -431,18 +532,33 @@ if [[ "$RUNTIME" == "ollama" && -z "$OLLAMA_MODEL" && "$INTERACTIVE" == "1" && -
     fi
 
     declare -a curated_models=(
-        "qwen3-coder:30b|strong coding agent, ~24 GB VRAM class"
-        "devstral|agentic coding, 24B"
-        "qwen2.5-coder:7b|lighter coding, tool-capable"
-        "llama3.1:8b|general, tool-capable"
+        "qwen3-coder:30b|strong coding 30B MoE, 3.3B active per token"
+        "devstral|Mistral agentic coding 24B, SWE-bench #1 open"
+        "qwen3-coder:14b|strong coding 14B – needs CPU offloading on 8 GB VRAM"
+        "qwen3-coder:8b|strong coding 8B"
+        "qwen2.5-coder:7b|reliable coding 7B, tool-capable"
+        "qwen3:8b|general reasoning + tools 8B"
+        "llama3.1:8b|general tool-capable 8B"
+        "qwen3:4b|lightweight 4B"
     )
 
     declare -a menu_values=()
     declare -a menu_pull=()
     menu_index=1
 
+    echo
     echo "Select an Ollama model for the VS Code agent."
-    echo "Tool-capable coding models (pulled now if not already present):"
+    if [[ -n "$detected_gpu_name" && "$detected_gpu_name" != "unknown" ]]; then
+        printf '  GPU : %s\n' "$detected_gpu_name"
+        printf '  VRAM: %s MiB   RAM: %s MiB\n' "$detected_vram_mib" "$detected_ram_mib"
+        printf '  (logged to runtime/resources.log)\n'
+    else
+        printf '  GPU : not detected (nvidia-smi not available on this host)\n'
+        printf '  RAM : %s MiB\n' "$detected_ram_mib"
+    fi
+    echo
+    printf 'Tool-capable coding models  ([fits]=in VRAM  [tight]=borderline  [large]=needs CPU offload):\n'
+
     for curated_entry in "${curated_models[@]}"; do
         curated_name="${curated_entry%%|*}"
         curated_desc="${curated_entry#*|}"
@@ -451,29 +567,48 @@ if [[ "$RUNTIME" == "ollama" && -z "$OLLAMA_MODEL" && "$INTERACTIVE" == "1" && -
             && printf '%s\n' "${downloaded_models[@]}" | grep -Fxq "$curated_name"; then
             curated_pull=0
         fi
-        printf '  %d) %s  (%s)\n' "$menu_index" "$curated_name" "$curated_desc"
+        vram_note="$(_agnt_vram_label "$curated_name" "$detected_vram_mib")"
+        dl_note=""; [[ "$curated_pull" == "0" ]] && dl_note=" [downloaded]"
+        printf '  %d) %-32s%s%s\n     %s\n' \
+            "$menu_index" "$curated_name" "$vram_note" "$dl_note" "$curated_desc"
         menu_values+=("$curated_name")
         menu_pull+=("$curated_pull")
         menu_index=$((menu_index + 1))
     done
 
     if [[ ${#downloaded_models[@]} -gt 0 ]]; then
-        echo "Already downloaded in your Ollama store (no download):"
+        echo
+        echo "Additional downloaded models in your Ollama store:"
         for downloaded_entry in "${downloaded_models[@]}"; do
-            printf '  %d) %s\n' "$menu_index" "$downloaded_entry"
+            already_listed=0
+            for listed in "${menu_values[@]}"; do
+                [[ "$listed" == "$downloaded_entry" ]] && { already_listed=1; break; }
+            done
+            [[ "$already_listed" == "1" ]] && continue
+            vram_note="$(_agnt_vram_label "$downloaded_entry" "$detected_vram_mib")"
+            printf '  %d) %s%s\n' "$menu_index" "$downloaded_entry" "$vram_note"
             menu_values+=("$downloaded_entry")
             menu_pull+=("0")
             menu_index=$((menu_index + 1))
         done
     fi
 
+    echo
+    echo "  h) Browse HuggingFace GGUF models (public API, no credentials needed)"
     echo "  c) Enter a custom model name or tag"
-    echo "  Enter) Leave blank to use whatever is in the container model store"
+    echo "  Enter) Leave blank – use whatever model is in the container store"
     read -r -p "Model [blank]: " ollama_model_choice
 
     case "$ollama_model_choice" in
         "")
             OLLAMA_MODEL=""
+            ;;
+        h | H)
+            read -r -p "HuggingFace search query [coding gguf]: " hf_query_input
+            hf_search_gguf "${hf_query_input:-coding gguf}" "$detected_vram_mib" || true
+            echo
+            read -r -p "Ollama model name or hf.co/... path (blank to skip): " hf_model_choice
+            OLLAMA_MODEL="${hf_model_choice:-}"
             ;;
         c | C)
             read -r -p "Custom Ollama model name: " custom_ollama_model

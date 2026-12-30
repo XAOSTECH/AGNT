@@ -70,7 +70,25 @@ Run the installer in container mode without forced image pulls or model download
 ./install.sh --interactive
 ```
 
-Interactive setup offers a model menu for the Ollama runtime: pick a tool-capable coding model to pull (for example `qwen3-coder:30b` or `devstral`), select a model already present in the container model store, or enter a custom tag. Leaving it blank uses whatever the runner already holds. `mistral` advertises tools but is weak at multi-step editing, so prefer a coding model for the VS Code agent.
+Interactive setup offers a model menu for the Ollama runtime. It first detects your host GPU, VRAM, and system RAM (via `nvidia-smi` and `/proc/meminfo`) and logs them to `runtime/resources.log`. Each curated model is tagged with its fit for the detected VRAM:
+
+- `[fits]` – the model sits comfortably in VRAM.
+- `[tight]` – the model is within ~2 GB of VRAM capacity; Ollama handles the overflow with system RAM.
+- `[large]` – the model exceeds VRAM substantially; it will run slowly via heavy CPU offloading.
+
+The menu also shows any models already downloaded in your Ollama model store and offers a **HuggingFace browser** (`h`) that queries the public HuggingFace API (no credentials required) for GGUF models matching your search query, labelled with the same VRAM fit indicator. Use this to discover community models not in the curated list, then download them manually with `ollama pull hf.co/OWNER/REPO:tag`.
+
+For the hardware in this example (RTX 8 GB VRAM, 2×8 GB system RAM):
+
+| Model | VRAM label |
+|---|---|
+| qwen3-coder:30b | `[large]` – 19 GB needed |
+| devstral | `[large]` – 15 GB needed |
+| qwen3-coder:14b | `[tight]` – 9 GB needed, Ollama offloads ~1 GB to RAM |
+| qwen3-coder:8b | `[fits]` – 5.2 GB ✓ recommended |
+| qwen2.5-coder:7b | `[fits]` – 4.7 GB ✓ |
+
+Leaving the model selection blank uses whatever model is already in the container model store.
 
 Container setup creates `agnt-host` from `devcontrol/dev-tools:latest`. It does not create or manage project devcontainers.
 
