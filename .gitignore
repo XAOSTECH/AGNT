@@ -8,3 +8,6 @@ runtime/resources.log
 **/.env
 **/config.env
 **/build/
+**/.mcp.json
+**/.vscode/
+**/runtime/resources.log
