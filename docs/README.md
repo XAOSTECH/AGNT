@@ -240,10 +240,20 @@ The setup script writes:
 `vscode-setup.sh` registers all models in `AGNT_OLLAMA_MODELS` (space-separated) as a single `AGNT Ollama` provider entry in `chatLanguageModels.json`, each with the shared runner URL. After writing the file it always prints the generated JSON block to the terminal:
 
 ```
-── chatLanguageModels.json block (copy to Manage Language Models → Edit JSON) ──
+── chatLanguageModels.json file (full top-level array) ──
 [ ... ]
 ── end ──
 ```
+
+The full top-level array is required when replacing or copying the complete `chatLanguageModels.json` file. For adding one provider entry to an existing array, use the provider-only block:
+
+```bash
+bash vscode-setup.sh --print-models-block
+# or
+bash vscode-setup.sh --print-models-block --models qwen3-coder:8b,mistral
+```
+
+The provider block begins with `{` and has no outer `[]`. Keep the outer array in the complete file.
 
 Regenerate the display at any time without touching files:
 
@@ -277,6 +287,14 @@ For the Copilot harness in a devcontainer or remote session, setup enables both 
 The 2026 path for local models in VS Code is the official Ollama extension (`Ollama.ollama`), which Microsoft's model-providers documentation recommends over the deprecated built-in Ollama provider. The generated devcontainer adds the extension and sets `ollama.endpoint` to the runner base URL (for example `http://agnt-host:11434`), so the runner's tool-capable models appear in the model picker with native `/api/show` capability detection. `vscode-setup.sh` also writes `ollama.endpoint` into `<workspace>/.vscode/settings.json`, derived from the chat URL.
 
 The official extension registers models under the third-party vendor `ollama-models`. A devcontainer is remote from the editor's perspective, and VS Code forwards only built-in BYOK vendors over direct endpoints, so an extension-provided vendor can be filtered out of a remote Copilot harness session. AGNT therefore keeps the `customendpoint` registration as the reliable fallback: `customendpoint` is on the built-in vendor allowlist. Use the Ollama extension model where it appears in the picker; use the `AGNT Ollama` custom endpoint model when the extension model is missing from a remote agent session.
+
+If the customendpoint path repeatedly crashes in VS Code Agent Host, use the extension-only setup to remove only the `AGNT Ollama` provider entry while preserving unrelated providers:
+
+```bash
+bash vscode-setup.sh --ollama-extension-only --workspace "$PWD"
+```
+
+This mode writes `[]` or preserves unrelated provider objects in `chatLanguageModels.json`; it does not add or reproduce an Ollama customendpoint group.
 
 The chat model uses a dummy `apiKey: "ollama"` value because Ollama ignores authentication. It is not a secret.
 

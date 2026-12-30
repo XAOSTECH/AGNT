@@ -37,6 +37,8 @@ Options:
   --print-mounts
   --print-chat-model
   --print-models-json       print the chatLanguageModels JSON block to stdout without writing files
+  --print-models-block      print one provider object, without the outer [] array
+  --ollama-extension-only   remove AGNT customendpoint entries and prefer Ollama.ollama
   --check
   --dry-run
   -h, --help
@@ -79,6 +81,8 @@ CHECK_ONLY=0
 PRINT_MOUNTS=0
 PRINT_CHAT_MODEL=0
 PRINT_MODELS_JSON=0
+PRINT_MODELS_BLOCK=0
+OLLAMA_EXTENSION_ONLY=0
 DRY_RUN=0
 
 in_container() {
@@ -171,6 +175,14 @@ while [[ $# -gt 0 ]]; do
             ;;
         --print-models-json)
             PRINT_MODELS_JSON=1
+            shift
+            ;;
+        --print-models-block)
+            PRINT_MODELS_BLOCK=1
+            shift
+            ;;
+        --ollama-extension-only)
+            OLLAMA_EXTENSION_ONLY=1
             shift
             ;;
         --dry-run)
@@ -324,6 +336,16 @@ if [[ "$PRINT_MODELS_JSON" == "1" ]]; then
     fi
     _url="${CHAT_URL:-http://agnt-host:11434/v1/chat/completions}"
     generate_models_json "$_url" "$MODELS_LIST" "$CONTEXT_WINDOW"
+    exit 0
+fi
+
+if [[ "$PRINT_MODELS_BLOCK" == "1" ]]; then
+    if ! command -v jq >/dev/null 2>&1; then
+        echo "vscode-setup.sh: jq is required." >&2
+        exit 1
+    fi
+    _url="${CHAT_URL:-http://agnt-host:11434/v1/chat/completions}"
+    generate_models_json "$_url" "$MODELS_LIST" "$CONTEXT_WINDOW" | jq '.[0]'
     exit 0
 fi
 
@@ -654,25 +676,36 @@ if [[ -f "$CHAT_MODELS_FILE" ]]; then
     fi
 fi
 
-generate_models_json "$CHAT_URL" "$MODELS_LIST" "$CONTEXT_WINDOW" \
-    >"$CHAT_MODELS_FILE.agnt-template"
-
-if [[ -f "$CHAT_MODELS_FILE" ]]; then
-    jq -n \
-        --slurpfile current "$CHAT_MODELS_FILE" \
-        --slurpfile agnt "$CHAT_MODELS_FILE.agnt-template" \
-        '$current[0]
-         | map(
-             select(
-                 .name != "AGNT Ollama"
-             )
-         ) + $agnt[0]' \
-        >"$CHAT_MODELS_FILE.tmp"
-    mv -- "$CHAT_MODELS_FILE.tmp" "$CHAT_MODELS_FILE"
+if [[ "$OLLAMA_EXTENSION_ONLY" == "1" ]]; then
+    if [[ -f "$CHAT_MODELS_FILE" ]]; then
+        jq 'map(select(.name != "AGNT Ollama"))' "$CHAT_MODELS_FILE" \
+            >"$CHAT_MODELS_FILE.tmp"
+        mv -- "$CHAT_MODELS_FILE.tmp" "$CHAT_MODELS_FILE"
+        echo "Ollama-extension-only: removed AGNT customendpoint provider from $CHAT_MODELS_FILE"
+    else
+        jq -n '[]' >"$CHAT_MODELS_FILE"
+    fi
 else
-    mv -- "$CHAT_MODELS_FILE.agnt-template" "$CHAT_MODELS_FILE"
+    generate_models_json "$CHAT_URL" "$MODELS_LIST" "$CONTEXT_WINDOW" \
+        >"$CHAT_MODELS_FILE.agnt-template"
+
+    if [[ -f "$CHAT_MODELS_FILE" ]]; then
+        jq -n \
+            --slurpfile current "$CHAT_MODELS_FILE" \
+            --slurpfile agnt "$CHAT_MODELS_FILE.agnt-template" \
+            '$current[0]
+             | map(
+                 select(
+                     .name != "AGNT Ollama"
+                 )
+             ) + $agnt[0]' \
+            >"$CHAT_MODELS_FILE.tmp"
+        mv -- "$CHAT_MODELS_FILE.tmp" "$CHAT_MODELS_FILE"
+    else
+        mv -- "$CHAT_MODELS_FILE.agnt-template" "$CHAT_MODELS_FILE"
+    fi
+    rm -f -- "$CHAT_MODELS_FILE.agnt-template"
 fi
-rm -f -- "$CHAT_MODELS_FILE.agnt-template"
 
 jq -n \
     --arg workspace "$WORKSPACE" \
@@ -893,8 +926,12 @@ fi
 echo
 echo "VS Code setup complete."
 echo
-echo "── chatLanguageModels.json block (copy to Manage Language Models → Edit JSON) ──"
+echo "── chatLanguageModels.json file (full top-level array) ──"
 generate_models_json "$CHAT_URL" "$MODELS_LIST" "$CONTEXT_WINDOW"
+echo "── end ──"
+echo
+echo "── provider block (no outer [] – for insertion into an existing array) ──"
+generate_models_json "$CHAT_URL" "$MODELS_LIST" "$CONTEXT_WINDOW" | jq '.[0]'
 echo "── end ──"
 echo
 echo "Written to: $CHAT_MODELS_FILE"
@@ -903,9 +940,14 @@ echo "Preferred path (official Ollama extension):"
 echo "  1. Install Ollama.ollama in this devcontainer's VS Code."
 echo "  2. It reads ollama.endpoint=$OLLAMA_BASE_URL and lists runner models in the picker."
 echo "  3. Run Developer: Reload Window, then pick an AGNT Ollama model in Chat."
-echo "Fallback path (reliable for the remote Copilot harness):"
-echo "  4. Open Chat → Manage Language Models → find 'AGNT Ollama'."
-echo "  5. If a blank custom endpoint entry appears, remove it."
+if [[ "$OLLAMA_EXTENSION_ONLY" != "1" ]]; then
+    echo "Fallback path (customendpoint Copilot harness):"
+    echo "  4. Open Chat → Manage Language Models → find 'AGNT Ollama'."
+    echo "  5. If a blank custom endpoint entry appears, remove it."
+else
+    echo "Customendpoint provider: removed; only Ollama.ollama is registered."
+fi
 echo
 echo "Regenerate the JSON at any time (no file writes):"
 echo "  bash vscode-setup.sh --print-models-json"
+echo "  bash vscode-setup.sh --print-models-block"
