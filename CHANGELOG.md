@@ -1,4 +1,14 @@
 
+## [0.1.4] - 2026-12-30
+
+### Added
+- add multi-model chatLanguageModels.json generation (AGNT_OLLAMA_MODELS)
+- print generated models JSON to terminal after every vscode-setup.sh run
+- add --print-models-json flag for on-demand JSON regeneration without file writes
+- add --models flag to vscode-setup.sh for comma-separated multi-model override
+- add --ollama-models flag and 'a' menu option to install.sh for extra model registration
+- fix context window: non-split models keep full context (32768) when split mode is on
+
 ## [0.1.3] - 2026-12-30
 
 ### Added

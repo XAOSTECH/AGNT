@@ -31,6 +31,7 @@ Options:
   --workspace PATH
   --model PATH
   --ollama-model NAME
+  --ollama-models NAME[,NAME...]   comma-separated list of all models to register in VS Code
   --split-inference
   --split-ctx COUNT
   --split-gpu-layers COUNT
@@ -72,6 +73,7 @@ WORKSPACE="${AGNT_WORKSPACE:-}"
 MODEL="${AGNT_MODEL:-}"
 OLLAMA_MODEL="${AGNT_OLLAMA_MODEL:-}"
 OLLAMA_MODEL_EXPLICIT=0
+OLLAMA_MODELS_LIST="${AGNT_OLLAMA_MODELS:-}"
 API_URL="${AGNT_API_URL:-}"
 API_URL_EXPLICIT=0
 JOBS="${AGNT_JOBS:-$(nproc 2>/dev/null || printf '4')}"
@@ -191,6 +193,14 @@ while [[ $# -gt 0 ]]; do
             }
             OLLAMA_MODEL="$2"
             OLLAMA_MODEL_EXPLICIT=1
+            shift 2
+            ;;
+        --ollama-models)
+            [[ $# -ge 2 ]] || {
+                echo "install.sh: --ollama-models requires a comma-separated list" >&2
+                exit 2
+            }
+            OLLAMA_MODELS_LIST="${2//,/ }"
             shift 2
             ;;
         --api-url)
@@ -732,6 +742,7 @@ if [[ "$RUNTIME" == "ollama" && "$OLLAMA_MODEL_EXPLICIT" == "0" && "$INTERACTIVE
     echo
     echo "  h) Browse HuggingFace GGUF models (public API, no credentials needed)"
     echo "  c) Enter a custom model name or tag"
+    echo "  a) Add an extra model to also register in VS Code (without changing the runner model)"
     echo "  Enter) Leave blank – use whatever model is in the container store"
     read -r -p "Model [blank]: " ollama_model_choice
 
@@ -752,6 +763,14 @@ if [[ "$RUNTIME" == "ollama" && "$OLLAMA_MODEL_EXPLICIT" == "0" && "$INTERACTIVE
             OLLAMA_MODEL="${custom_ollama_model:-}"
             [[ -n "$OLLAMA_MODEL" ]] && PULL_MODEL=1
             ;;
+        a | A)
+            read -r -p "Extra model to also register (comma-separated for multiple): " extra_models_input
+            if [[ -n "$extra_models_input" ]]; then
+                _extra="${extra_models_input//,/ }"
+                OLLAMA_MODELS_LIST="${OLLAMA_MODELS_LIST:-${saved_ollama_model}} $_extra"
+            fi
+            OLLAMA_MODEL="$saved_ollama_model"
+            ;;
         *[!0-9]*)
             OLLAMA_MODEL="$ollama_model_choice"
             PULL_MODEL=1
@@ -766,6 +785,15 @@ if [[ "$RUNTIME" == "ollama" && "$OLLAMA_MODEL_EXPLICIT" == "0" && "$INTERACTIVE
             fi
             ;;
     esac
+
+    # Update the list to include the selected model
+    if [[ -n "$OLLAMA_MODEL" ]]; then
+        if [[ -z "$OLLAMA_MODELS_LIST" ]]; then
+            OLLAMA_MODELS_LIST="$OLLAMA_MODEL"
+        elif ! printf ' %s ' "$OLLAMA_MODELS_LIST" | grep -qF " $OLLAMA_MODEL "; then
+            OLLAMA_MODELS_LIST="$OLLAMA_MODELS_LIST $OLLAMA_MODEL"
+        fi
+    fi
 fi
 
 if [[ "$RUNTIME" == "llama" && -z "$MODEL" && "$INTERACTIVE" == "1" && -t 0 ]]; then
@@ -1019,6 +1047,9 @@ save_configuration() {
         printf 'export AGNT_MODELS_DIR="$AGNT_DIR/models"\n'
         shell_export AGNT_MODEL "$MODEL"
         shell_export AGNT_OLLAMA_MODEL "$OLLAMA_MODEL"
+        # persist the full model list (single model when only one was chosen)
+        _all_models="${OLLAMA_MODELS_LIST:-$OLLAMA_MODEL}"
+        shell_export AGNT_OLLAMA_MODELS "$_all_models"
         shell_export AGNT_CONTAINER_RUNTIME "$CONTAINER_RUNTIME"
         shell_export AGNT_CONTAINER_IMAGE "$CONTAINER_IMAGE"
         shell_export AGNT_CONTAINER_PROFILE "$CONTAINER_PROFILE"

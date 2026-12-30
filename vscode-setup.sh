@@ -28,6 +28,7 @@ Options:
   --workspace PATH
   --chat-url URL
   --model NAME
+  --models NAME[,NAME...]   comma-separated list of models to register (default: AGNT_OLLAMA_MODELS)
   --context-window COUNT
   --chat-models-file PATH
   --chat-model-name NAME
@@ -35,6 +36,7 @@ Options:
   --allow-unsupported-tools
   --print-mounts
   --print-chat-model
+  --print-models-json       print the chatLanguageModels JSON block to stdout without writing files
   --check
   --dry-run
   -h, --help
@@ -45,7 +47,9 @@ The script writes:
   <workspace>/.github/agents/agnt.agent.md
   <VS Code user directory>/chatLanguageModels.json
 
-It uses 127.0.0.1 on the host and host.containers.internal in a container.
+After writing, it prints the generated models JSON block so you can inspect or copy it.
+Run --print-models-json at any time to regenerate the display without touching files.
+
 The Ollama API key field is a non-secret dummy value because Ollama ignores auth.
 For Ollama models, setup rejects models whose /api/show metadata does not advertise tools.
 Use --allow-unsupported-tools only for a chat-only endpoint.
@@ -58,6 +62,9 @@ if [[ "${AGNT_SPLIT_INFERENCE:-0}" == "1" && -n "${AGNT_OLLAMA_SPLIT_MODEL:-}" ]
 else
     MODEL="${AGNT_OLLAMA_MODEL:-mistral}"
 fi
+# Comma- or space-separated list of all models to register.
+# AGNT_OLLAMA_MODELS overrides if set; otherwise defaults to the single MODEL.
+MODELS_LIST="${AGNT_OLLAMA_MODELS:-$MODEL}"
 if [[ "${AGNT_SPLIT_INFERENCE:-0}" == "1" && -z "${AGNT_CHAT_CONTEXT_WINDOW:-}" ]]; then
     CONTEXT_WINDOW="${AGNT_SPLIT_CTX_SIZE:-8192}"
 else
@@ -71,6 +78,7 @@ ALLOW_UNSUPPORTED_TOOLS="${AGNT_ALLOW_UNSUPPORTED_TOOLS:-0}"
 CHECK_ONLY=0
 PRINT_MOUNTS=0
 PRINT_CHAT_MODEL=0
+PRINT_MODELS_JSON=0
 DRY_RUN=0
 
 in_container() {
@@ -101,6 +109,16 @@ while [[ $# -gt 0 ]]; do
                 exit 2
             }
             MODEL="$2"
+            MODELS_LIST="$2"
+            shift 2
+            ;;
+        --models)
+            [[ $# -ge 2 ]] || {
+                echo "vscode-setup.sh: --models requires a comma-separated list" >&2
+                exit 2
+            }
+            MODELS_LIST="${2//,/ }"
+            MODEL="${MODELS_LIST%% *}"
             shift 2
             ;;
         --context-window)
@@ -149,6 +167,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --print-chat-model)
             PRINT_CHAT_MODEL=1
+            shift
+            ;;
+        --print-models-json)
+            PRINT_MODELS_JSON=1
             shift
             ;;
         --dry-run)
@@ -235,6 +257,73 @@ if [[ "$PRINT_CHAT_MODEL" == "1" ]]; then
             ]
           }
         ]'
+    exit 0
+fi
+
+# generate_models_json  url  models_list  base_context
+# Builds a single "AGNT Ollama" customendpoint provider entry with one models[]
+# element per model in models_list (space-separated).  Applies per-model context
+# and naming.  Writes to stdout.
+generate_models_json() {
+    local chat_url="$1"
+    local models_list="$2"
+    local base_ctx="${3:-32768}"
+    local split_on="${AGNT_SPLIT_INFERENCE:-0}"
+    local split_ctx="${AGNT_SPLIT_CTX_SIZE:-8192}"
+    local split_derived="${AGNT_OLLAMA_SPLIT_MODEL:-}"
+    # When split mode is on, non-split models keep the full context window.
+    local full_ctx="${AGNT_CHAT_CONTEXT_WINDOW:-32768}"
+    [[ "$full_ctx" -lt 1024 ]] && full_ctx=32768
+
+    local models_array="[]"
+    for m in $models_list; do
+        local ctx
+        if [[ "$split_on" == "1" && -n "$split_derived" ]]; then
+            if [[ "$m" == "$split_derived" ]]; then
+                ctx="$split_ctx"
+            else
+                ctx="$full_ctx"
+            fi
+        else
+            ctx="$base_ctx"
+        fi
+        local display_name="AGNT Ollama $m"
+        models_array="$(jq -n \
+            --argjson arr "$models_array" \
+            --arg id "$m" \
+            --arg name "$display_name" \
+            --arg url "$chat_url" \
+            --argjson ctx "$ctx" \
+            '$arr + [{
+                id: $id,
+                name: $name,
+                url: $url,
+                toolCalling: true,
+                vision: false,
+                contextWindow: $ctx,
+                editTools: ["find-replace","multi-find-replace","apply-patch","code-rewrite"],
+                maxOutputTokens: 4096
+            }]')"
+    done
+
+    jq -n \
+        --argjson models "$models_array" \
+        '[{
+            name: "AGNT Ollama",
+            vendor: "customendpoint",
+            apiKey: "ollama",
+            apiType: "chat-completions",
+            models: $models
+        }]'
+}
+
+if [[ "$PRINT_MODELS_JSON" == "1" ]]; then
+    if ! command -v jq >/dev/null 2>&1; then
+        echo "vscode-setup.sh: jq is required." >&2
+        exit 1
+    fi
+    _url="${CHAT_URL:-http://agnt-host:11434/v1/chat/completions}"
+    generate_models_json "$_url" "$MODELS_LIST" "$CONTEXT_WINDOW"
     exit 0
 fi
 
@@ -565,32 +654,8 @@ if [[ -f "$CHAT_MODELS_FILE" ]]; then
     fi
 fi
 
-jq -n \
-    --arg name "AGNT Ollama" \
-    --arg model "$MODEL" \
-    --arg model_name "$CHAT_MODEL_NAME" \
-    --arg url "$CHAT_URL" \
-    --argjson context "$CONTEXT_WINDOW" \
-    '[
-      {
-        name:$name,
-        vendor:"customendpoint",
-        apiKey:"ollama",
-        apiType:"chat-completions",
-        models:[
-          {
-            id:$model,
-            name:$model_name,
-            url:$url,
-            toolCalling:true,
-            vision:false,
-            contextWindow:$context,
-            editTools:["find-replace","multi-find-replace","apply-patch","code-rewrite"],
-            maxOutputTokens:4096
-          }
-        ]
-      }
-    ]' >"$CHAT_MODELS_FILE.agnt-template"
+generate_models_json "$CHAT_URL" "$MODELS_LIST" "$CONTEXT_WINDOW" \
+    >"$CHAT_MODELS_FILE.agnt-template"
 
 if [[ -f "$CHAT_MODELS_FILE" ]]; then
     jq -n \
@@ -827,10 +892,20 @@ fi
 
 echo
 echo "VS Code setup complete."
+echo
+echo "── chatLanguageModels.json block (copy to Manage Language Models → Edit JSON) ──"
+generate_models_json "$CHAT_URL" "$MODELS_LIST" "$CONTEXT_WINDOW"
+echo "── end ──"
+echo
+echo "Written to: $CHAT_MODELS_FILE"
+echo
 echo "Preferred path (official Ollama extension):"
-echo "1. Install the Ollama extension (Ollama.ollama) in this container's VS Code."
-echo "2. It reads ollama.endpoint=$OLLAMA_BASE_URL and lists runner models in the picker."
-echo "3. Run Developer: Reload Window, then pick the Ollama model in Chat."
+echo "  1. Install Ollama.ollama in this devcontainer's VS Code."
+echo "  2. It reads ollama.endpoint=$OLLAMA_BASE_URL and lists runner models in the picker."
+echo "  3. Run Developer: Reload Window, then pick an AGNT Ollama model in Chat."
 echo "Fallback path (reliable for the remote Copilot harness):"
-echo "4. Open Chat, select Manage Language Models, choose AGNT Ollama -> $CHAT_MODEL_NAME."
-echo "5. If a blank custom endpoint entry appears, remove it in Manage Language Models."
+echo "  4. Open Chat → Manage Language Models → find 'AGNT Ollama'."
+echo "  5. If a blank custom endpoint entry appears, remove it."
+echo
+echo "Regenerate the JSON at any time (no file writes):"
+echo "  bash vscode-setup.sh --print-models-json"

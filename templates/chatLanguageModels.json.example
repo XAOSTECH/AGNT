@@ -6,6 +6,16 @@
     "apiType": "chat-completions",
     "models": [
       {
+        "id": "qwen3-coder:8b",
+        "name": "AGNT Ollama qwen3-coder:8b",
+        "url": "http://agnt-host:11434/v1/chat/completions",
+        "toolCalling": true,
+        "vision": false,
+        "contextWindow": 32768,
+        "editTools": ["find-replace", "multi-find-replace", "apply-patch", "code-rewrite"],
+        "maxOutputTokens": 4096
+      },
+      {
         "id": "mistral",
         "name": "AGNT Ollama mistral",
         "url": "http://127.0.0.1:11434/v1/chat/completions",

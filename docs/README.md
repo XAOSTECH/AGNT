@@ -235,6 +235,34 @@ The setup script writes:
 - the active VS Code profile's `chatLanguageModels.json` for the custom endpoint;
 - `<workspace>/.vscode/settings.json` enables Copilot harness BYOK models.
 
+### Multi-model registration and JSON management
+
+`vscode-setup.sh` registers all models in `AGNT_OLLAMA_MODELS` (space-separated) as a single `AGNT Ollama` provider entry in `chatLanguageModels.json`, each with the shared runner URL. After writing the file it always prints the generated JSON block to the terminal:
+
+```
+── chatLanguageModels.json block (copy to Manage Language Models → Edit JSON) ──
+[ ... ]
+── end ──
+```
+
+Regenerate the display at any time without touching files:
+
+```bash
+bash vscode-setup.sh --print-models-json
+# or force a specific set:
+bash vscode-setup.sh --print-models-json --models qwen3-coder:8b,qwen3-coder:14b-agnt-split,mistral
+```
+
+To add models to the VS Code picker without changing the runner model, use the `a` option in the interactive menu, or set `AGNT_OLLAMA_MODELS` directly in `config.env` or `~/.config/agnt/config.env`:
+
+```bash
+# in config.env – runner pulls qwen3-coder:8b; both models appear in VS Code
+export AGNT_OLLAMA_MODEL="qwen3-coder:8b"
+export AGNT_OLLAMA_MODELS="qwen3-coder:8b mistral qwen2.5-coder:7b"
+```
+
+When split inference is on, only the derived split model (e.g. `qwen3-coder:14b-agnt-split`) receives the reduced context window; all other models in the list keep the full 32768-token context window.
+
 `chatLanguageModels.json` is profile-scoped. VS Code 1.151.1 resolves it from the active profile's `languageModelsResource`; it does not watch `.vscode/chatLanguageModels.json` or another workspace-local drop-in file. The Agents window profile inherits the default profile's language-model resource.
 
 You may keep [chatLanguageModels.workspace-snippet.json.example](./templates/chatLanguageModels.workspace-snippet.json.example) in a project for documentation or copy operations, but VS Code will not load it automatically.
