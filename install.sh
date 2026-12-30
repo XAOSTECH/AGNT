@@ -490,11 +490,16 @@ _agnt_ram_mib() {
 # approximate transformer layer count by parameter class
 _agnt_model_layers() {
     local param_b="${1:-0}"
-    if   [[ "$param_b" -le 8  ]]; then printf '32'
-    elif [[ "$param_b" -le 14 ]]; then printf '40'
-    elif [[ "$param_b" -le 30 ]]; then printf '48'
-    elif [[ "$param_b" -le 72 ]]; then printf '80'
-    else                                printf '96'
+    if [[ "$param_b" -le 8 ]]; then
+        printf '32'
+    elif [[ "$param_b" -le 14 ]]; then
+        printf '40'
+    elif [[ "$param_b" -le 30 ]]; then
+        printf '48'
+    elif [[ "$param_b" -le 72 ]]; then
+        printf '80'
+    else
+        printf '96'
     fi
 }
 
@@ -515,27 +520,35 @@ _agnt_split_multiplier() {
     local tag="${model_name##*:}"
     [[ "$tag" =~ ^([0-9]+)[bB] ]] && param_b="${BASH_REMATCH[1]}"
     case "$model_name" in
-        devstral | devstral:latest)   param_b=24 ;;
-        mistral | mistral:latest)     param_b=7  ;;
+        devstral | devstral:latest) param_b=24 ;;
+        mistral | mistral:latest) param_b=7 ;;
         codestral | codestral:latest) param_b=22 ;;
     esac
-    [[ "$param_b" -eq 0 || "$vram_mib" -eq 0 ]] && { printf '?'; return 0; }
+    [[ "$param_b" -eq 0 || "$vram_mib" -eq 0 ]] && {
+        printf '?'; return 0
+    }
 
-    local weight_mib=$(( param_b * 650 ))
+    local weight_mib=$((param_b * 650))
     local layers
     layers="$(_agnt_model_layers "$param_b")"
-    local layer_mib=$(( weight_mib / layers ))
-    local for_weights=$(( vram_mib - 1500 ))   # 1500 MiB reserved for KV cache
-    [[ "$for_weights" -le 0 ]] && { printf '?'; return 0; }
+    local layer_mib=$((weight_mib / layers))
+    local for_weights=$((vram_mib - 1500)) # 1500 MiB reserved for KV cache
+    [[ "$for_weights" -le 0 ]] && {
+        printf '?'; return 0
+    }
 
-    local gpu_l=$(( for_weights / layer_mib ))
-    [[ "$gpu_l" -ge "$layers" ]] && { printf '1'; return 0; }  # already fits
-    [[ "$gpu_l" -le 0 ]]         && { printf '50'; return 0; } # pure CPU
-    local cpu_l=$(( layers - gpu_l ))
+    local gpu_l=$((for_weights / layer_mib))
+    [[ "$gpu_l" -ge "$layers" ]] && {
+        printf '1'; return 0
+    } # already fits
+    [[ "$gpu_l" -le 0 ]] && {
+        printf '50'; return 0
+    } # pure CPU
+    local cpu_l=$((layers - gpu_l))
     # multiplier = (gpu_l + cpu_l * bandwidth_ratio) / layers  (*10 for one decimal)
-    local num=$(( (gpu_l + cpu_l * 10) * 10 ))
-    local mult_x10=$(( num / layers ))
-    printf '%d.%d' "$(( mult_x10 / 10 ))" "$(( mult_x10 % 10 ))"
+    local num=$(((gpu_l + cpu_l * 10) * 10))
+    local mult_x10=$((num / layers))
+    printf '%d.%d' "$((mult_x10 / 10))" "$((mult_x10 % 10))"
     return 0
 }
 
@@ -545,16 +558,21 @@ _agnt_vram_label() {
     local tag="${model_name##*:}"
     [[ "$tag" =~ ^([0-9]+)[bB] ]] && param_b="${BASH_REMATCH[1]}"
     case "$model_name" in
-        devstral | devstral:latest)   param_b=24 ;;
-        mistral | mistral:latest)     param_b=7  ;;
+        devstral | devstral:latest) param_b=24 ;;
+        mistral | mistral:latest) param_b=7 ;;
         codestral | codestral:latest) param_b=22 ;;
     esac
-    if [[ "$param_b" -eq 0 || "$vram_mib" -eq 0 ]]; then printf ''; return 0; fi
-    local needed=$(( param_b * 650 ))
-    local delta=$(( vram_mib - needed ))
-    if   [[ "$delta" -ge 1500 ]]; then printf ' [fits]'
-    elif [[ "$delta" -ge -2000 ]]; then printf ' [tight]'
-    else                               printf ' [large]'
+    if [[ "$param_b" -eq 0 || "$vram_mib" -eq 0 ]]; then
+        printf ''; return 0
+    fi
+    local needed=$((param_b * 650))
+    local delta=$((vram_mib - needed))
+    if [[ "$delta" -ge 1500 ]]; then
+        printf ' [fits]'
+    elif [[ "$delta" -ge -2000 ]]; then
+        printf ' [tight]'
+    else
+        printf ' [large]'
     fi
     return 0
 }
@@ -562,8 +580,12 @@ _agnt_vram_label() {
 # browse HuggingFace public GGUF catalogue (no credentials required)
 hf_search_gguf() {
     local query="${1:-coding}" vram_mib="${2:-0}" limit=12
-    command -v jq   >/dev/null 2>&1 || { echo "jq required."  >&2; return 1; }
-    command -v curl >/dev/null 2>&1 || { echo "curl required." >&2; return 1; }
+    command -v jq >/dev/null 2>&1 || {
+        echo "jq required." >&2; return 1
+    }
+    command -v curl >/dev/null 2>&1 || {
+        echo "curl required." >&2; return 1
+    }
     local enc
     enc="$(jq -rn --arg q "$query" '$q | @uri' 2>/dev/null \
         || printf '%s' "$query" | sed 's/ /%20/g')"
@@ -599,7 +621,7 @@ if [[ "$RUNTIME" == "ollama" && "$OLLAMA_MODEL_EXPLICIT" == "0" && "$INTERACTIVE
 
     detected_gpu_name="$(_agnt_gpu_name 2>/dev/null || printf 'unknown')"
     detected_vram_mib="$(_agnt_vram_mib 2>/dev/null || printf '0')"
-    detected_ram_mib="$(_agnt_ram_mib   2>/dev/null || printf '0')"
+    detected_ram_mib="$(_agnt_ram_mib 2>/dev/null || printf '0')"
 
     mkdir -p -- "$AGNT_DIR/runtime"
     printf 'detected: %s\ngpu: %s\nvram_mib: %s\nram_mib: %s\n' \
@@ -673,7 +695,8 @@ if [[ "$RUNTIME" == "ollama" && "$OLLAMA_MODEL_EXPLICIT" == "0" && "$INTERACTIVE
                 vram_note=" [split ~${_mult}x slower]"
             fi
         fi
-        dl_note=""; [[ "$curated_pull" == "0" ]] && dl_note=" [downloaded]"
+        dl_note=""
+        [[ "$curated_pull" == "0" ]] && dl_note=" [downloaded]"
         printf '  %d) %-32s%s%s\n     %s\n' \
             "$menu_index" "$curated_name" "$vram_note" "$dl_note" "$curated_desc"
         menu_values+=("$curated_name")
@@ -687,7 +710,9 @@ if [[ "$RUNTIME" == "ollama" && "$OLLAMA_MODEL_EXPLICIT" == "0" && "$INTERACTIVE
         for downloaded_entry in "${downloaded_models[@]}"; do
             already_listed=0
             for listed in "${menu_values[@]}"; do
-                [[ "$listed" == "$downloaded_entry" ]] && { already_listed=1; break; }
+                [[ "$listed" == "$downloaded_entry" ]] && {
+                    already_listed=1; break
+                }
             done
             [[ "$already_listed" == "1" ]] && continue
             vram_note="$(_agnt_vram_label "$downloaded_entry" "$detected_vram_mib")"

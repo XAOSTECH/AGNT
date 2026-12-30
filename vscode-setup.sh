@@ -258,21 +258,21 @@ if [[ -z "$CHAT_URL" ]]; then
         CHAT_URL="http://agnt-host:11434/v1/chat/completions"
     else
         case "${AGNT_CONTAINER_RUNTIME:-}" in
-        docker)
-            CHAT_URL="http://host.docker.internal:11434/v1/chat/completions"
-            ;;
-        podman)
-            CHAT_URL="http://host.containers.internal:11434/v1/chat/completions"
-            ;;
-        *)
-            if command -v podman >/dev/null 2>&1 && ! command -v docker >/dev/null 2>&1; then
-                CHAT_URL="http://host.containers.internal:11434/v1/chat/completions"
-            elif command -v docker >/dev/null 2>&1; then
+            docker)
                 CHAT_URL="http://host.docker.internal:11434/v1/chat/completions"
-            else
+                ;;
+            podman)
                 CHAT_URL="http://host.containers.internal:11434/v1/chat/completions"
-            fi
-            ;;
+                ;;
+            *)
+                if command -v podman >/dev/null 2>&1 && ! command -v docker >/dev/null 2>&1; then
+                    CHAT_URL="http://host.containers.internal:11434/v1/chat/completions"
+                elif command -v docker >/dev/null 2>&1; then
+                    CHAT_URL="http://host.docker.internal:11434/v1/chat/completions"
+                else
+                    CHAT_URL="http://host.containers.internal:11434/v1/chat/completions"
+                fi
+                ;;
         esac
     fi
 fi
@@ -472,11 +472,11 @@ else
 fi
 
 case "${MODEL,,}" in
-    mistral|mistral:*|ministral*|mistral-nemo*|mistral-small*)
+    mistral | mistral:* | ministral* | mistral-nemo* | mistral-small*)
         echo "Coding-agent suitability: $MODEL advertises tools, but it is not established as a strong repository-editing model."
         echo "Prefer an agentic coding model such as devstral or qwen3-coder:30b for real multi-file edits."
         ;;
-    devstral*|qwen2.5-coder*|qwen3-coder*|llama3.1*|llama3.2*)
+    devstral* | qwen2.5-coder* | qwen3-coder* | llama3.1* | llama3.2*)
         echo "Coding-agent candidate: $MODEL advertises tools and is suitable for a VS Code agent trial."
         ;;
 esac
