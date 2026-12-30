@@ -30,11 +30,13 @@
       "settings": {
         "terminal.integrated.cwd": "/workspaces/AGNT",
         "chat.agentHost.byokModels.enabled": true,
-        "chat.agentHost.byokModels.directEndpoints.enabled": true
+        "chat.agentHost.byokModels.directEndpoints.enabled": true,
+        "ollama.endpoint": "http://agnt-host:11434"
       },
       "extensions": [
         "github.copilot",
-        "GitHub.copilot-chat"
+        "GitHub.copilot-chat",
+        "Ollama.ollama"
       ]
     }
   }

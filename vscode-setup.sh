@@ -186,8 +186,13 @@ if [[ "$PRINT_MOUNTS" == "1" ]]; then
     "vscode": {
       "settings": {
         "chat.agentHost.byokModels.enabled": true,
-        "chat.agentHost.byokModels.directEndpoints.enabled": true
-      }
+        "chat.agentHost.byokModels.directEndpoints.enabled": true,
+        "ollama.endpoint": "http://agnt-host:11434"
+      },
+      "extensions": [
+        "Ollama.ollama",
+        "GitHub.copilot-chat"
+      ]
     }
   }
 }
@@ -675,6 +680,34 @@ merge_boolean_setting() {
     fi
 }
 
+merge_string_setting() {
+    local settings_file="$1"
+    local setting_name="$2"
+    local setting_value="$3"
+
+    mkdir -p -- "$(dirname -- "$settings_file")"
+    if [[ -f "$settings_file" ]]; then
+        if ! jq -e 'type == "object"' "$settings_file" >/dev/null 2>&1; then
+            echo "vscode-setup.sh: settings file is not valid JSON: $settings_file" >&2
+            echo "Add $setting_name=$setting_value manually." >&2
+            return 0
+        fi
+        jq -n \
+            --slurpfile current "$settings_file" \
+            --arg name "$setting_name" \
+            --arg value "$setting_value" \
+            '$current[0] | .[$name]=$value' \
+            >"$settings_file.tmp"
+        mv -- "$settings_file.tmp" "$settings_file"
+    else
+        jq -n \
+            --arg name "$setting_name" \
+            --arg value "$setting_value" \
+            '{($name):$value}' \
+            >"$settings_file"
+    fi
+}
+
 remove_setting() {
     local settings_file="$1"
     local setting_name="$2"
@@ -763,6 +796,18 @@ EOF
 WORKSPACE_SETTINGS="$WORKSPACE/.vscode/settings.json"
 merge_boolean_setting "$WORKSPACE_SETTINGS" "chat.agentHost.byokModels.enabled" "true"
 merge_boolean_setting "$WORKSPACE_SETTINGS" "chat.agentHost.byokModels.directEndpoints.enabled" "true"
+
+OLLAMA_BASE_URL="$CHAT_URL"
+case "$OLLAMA_BASE_URL" in
+    */v1/chat/completions)
+        OLLAMA_BASE_URL="${OLLAMA_BASE_URL%/v1/chat/completions}"
+        ;;
+    */api/chat)
+        OLLAMA_BASE_URL="${OLLAMA_BASE_URL%/api/chat}"
+        ;;
+esac
+merge_string_setting "$WORKSPACE_SETTINGS" "ollama.endpoint" "$OLLAMA_BASE_URL"
+
 merge_copilot_instructions "$WORKSPACE/.github/copilot-instructions.md"
 merge_custom_agent "$WORKSPACE/.github/agents/agnt.agent.md"
 
@@ -774,7 +819,10 @@ fi
 
 echo
 echo "VS Code setup complete."
-echo "1. Run Developer: Reload Window."
-echo "2. Open Chat, select Manage Language Models."
-echo "3. Select AGNT Ollama -> $CHAT_MODEL_NAME."
-echo "4. If a blank custom endpoint entry appears, remove it in Manage Language Models."
+echo "Preferred path (official Ollama extension):"
+echo "1. Install the Ollama extension (Ollama.ollama) in this container's VS Code."
+echo "2. It reads ollama.endpoint=$OLLAMA_BASE_URL and lists runner models in the picker."
+echo "3. Run Developer: Reload Window, then pick the Ollama model in Chat."
+echo "Fallback path (reliable for the remote Copilot harness):"
+echo "4. Open Chat, select Manage Language Models, choose AGNT Ollama -> $CHAT_MODEL_NAME."
+echo "5. If a blank custom endpoint entry appears, remove it in Manage Language Models."

@@ -30,9 +30,11 @@
     "vscode": {
       "settings": {
         "chat.agentHost.byokModels.enabled": true,
-        "chat.agentHost.byokModels.directEndpoints.enabled": true
+        "chat.agentHost.byokModels.directEndpoints.enabled": true,
+        "ollama.endpoint": "http://agnt-host:11434"
       },
       "extensions": [
+        "Ollama.ollama",
         "GitHub.copilot-chat"
       ]
     }

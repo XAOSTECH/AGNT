@@ -1,4 +1,14 @@
 
+## [0.1.2] - 2026-12-30
+
+### Added
+- add an interactive Ollama model menu with predownloaded model selection
+- register runner models through the official Ollama VS Code extension and ollama.endpoint
+
+### Changed
+- keep the customendpoint registration as the remote Copilot harness fallback
+- demote agent.sh to the optional CLI path; the VS Code chat loop is the Agent Host
+
 ## [0.1.1] - 2026-12-25
 
 ### Added

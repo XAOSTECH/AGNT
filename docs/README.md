@@ -42,7 +42,7 @@ Container llama.cpp endpoint: http://host.containers.internal:9931
 Container Ollama endpoint: http://host.containers.internal:11434
 ```
 
-llama.cpp and Ollama both serve OpenAI-compatible chat-completions endpoints. Agent iteration happens in `agent.sh`; an inference endpoint has no agent loop of its own. MCP tools and file operations are handled by `mcp_server.sh`.
+llama.cpp and Ollama both serve OpenAI-compatible chat-completions endpoints; an inference endpoint has no agent loop of its own. For the VS Code chat window the agent loop is VS Code's own Agent Host, which calls the runner and executes built-in and MCP tools inside the project container. `agent.sh` is an optional terminal or headless agent loop for use without VS Code and is not required for the chat-window path. MCP tools and file operations are handled by `mcp_server.sh`.
 
 ## AGNT inference container
 
@@ -69,6 +69,8 @@ Run the installer in container mode without forced image pulls or model download
 ```bash
 ./install.sh --interactive
 ```
+
+Interactive setup offers a model menu for the Ollama runtime: pick a tool-capable coding model to pull (for example `qwen3-coder:30b` or `devstral`), select a model already present in the container model store, or enter a custom tag. Leaving it blank uses whatever the runner already holds. `mistral` advertises tools but is weak at multi-step editing, so prefer a coding model for the VS Code agent.
 
 Container setup creates `agnt-host` from `devcontrol/dev-tools:latest`. It does not create or manage project devcontainers.
 
@@ -173,6 +175,12 @@ Pass `--chat-models-file` with an exact profile `chatLanguageModels.json` path w
 `vscode-setup.sh` resolves the active VS Code profile from workspace profile associations when available. For a named profile that does not inherit language models, it writes to `<profile-root>/profiles/<profile-id>/chatLanguageModels.json`. It writes to the default profile resource for the default and Agents-window profiles.
 
 For the Copilot harness in a devcontainer or remote session, setup enables both `chat.agentHost.byokModels.enabled` and `chat.agentHost.byokModels.directEndpoints.enabled`. The direct-endpoint setting is experimental and may not expose an HTTP endpoint that is only reachable on the remote host. For this container-to-container setup, keep the Ollama URL reachable inside the remote/container network and verify it in the Chat Debug view.
+
+### Register models with the official Ollama extension (recommended)
+
+The 2026 path for local models in VS Code is the official Ollama extension (`Ollama.ollama`), which Microsoft's model-providers documentation recommends over the deprecated built-in Ollama provider. The generated devcontainer adds the extension and sets `ollama.endpoint` to the runner base URL (for example `http://agnt-host:11434`), so the runner's tool-capable models appear in the model picker with native `/api/show` capability detection. `vscode-setup.sh` also writes `ollama.endpoint` into `<workspace>/.vscode/settings.json`, derived from the chat URL.
+
+The official extension registers models under the third-party vendor `ollama-models`. A devcontainer is remote from the editor's perspective, and VS Code forwards only built-in BYOK vendors over direct endpoints, so an extension-provided vendor can be filtered out of a remote Copilot harness session. AGNT therefore keeps the `customendpoint` registration as the reliable fallback: `customendpoint` is on the built-in vendor allowlist. Use the Ollama extension model where it appears in the picker; use the `AGNT Ollama` custom endpoint model when the extension model is missing from a remote agent session.
 
 The chat model uses a dummy `apiKey: "ollama"` value because Ollama ignores authentication. It is not a secret.
 

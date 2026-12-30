@@ -416,8 +416,82 @@ case "$RUNTIME" in
 esac
 
 if [[ "$RUNTIME" == "ollama" && -z "$OLLAMA_MODEL" && "$INTERACTIVE" == "1" && -t 0 ]]; then
-    read -r -p "Ollama model name [leave blank to use the container model store]: " ollama_model_choice
-    OLLAMA_MODEL="${ollama_model_choice:-}"
+    ollama_models_dir="${AGNT_OLLAMA_MODELS_DIR:-$AGNT_DIR/models/ollama}"
+    manifests_root="$ollama_models_dir/models/manifests"
+    declare -a downloaded_models=()
+    if [[ -d "$manifests_root" ]]; then
+        while IFS= read -r -d '' manifest_file; do
+            manifest_rel="${manifest_file#*/manifests/}"
+            manifest_rel="${manifest_rel#*/}"
+            manifest_tag="${manifest_rel##*/}"
+            manifest_name="${manifest_rel%/*}"
+            manifest_name="${manifest_name#library/}"
+            downloaded_models+=("$manifest_name:$manifest_tag")
+        done < <(find "$manifests_root" -type f -print0 2>/dev/null | sort -z)
+    fi
+
+    declare -a curated_models=(
+        "qwen3-coder:30b|strong coding agent, ~24 GB VRAM class"
+        "devstral|agentic coding, 24B"
+        "qwen2.5-coder:7b|lighter coding, tool-capable"
+        "llama3.1:8b|general, tool-capable"
+    )
+
+    declare -a menu_values=()
+    declare -a menu_pull=()
+    menu_index=1
+
+    echo "Select an Ollama model for the VS Code agent."
+    echo "Tool-capable coding models (pulled now if not already present):"
+    for curated_entry in "${curated_models[@]}"; do
+        curated_name="${curated_entry%%|*}"
+        curated_desc="${curated_entry#*|}"
+        curated_pull=1
+        if [[ ${#downloaded_models[@]} -gt 0 ]] \
+            && printf '%s\n' "${downloaded_models[@]}" | grep -Fxq "$curated_name"; then
+            curated_pull=0
+        fi
+        printf '  %d) %s  (%s)\n' "$menu_index" "$curated_name" "$curated_desc"
+        menu_values+=("$curated_name")
+        menu_pull+=("$curated_pull")
+        menu_index=$((menu_index + 1))
+    done
+
+    if [[ ${#downloaded_models[@]} -gt 0 ]]; then
+        echo "Already downloaded in your Ollama store (no download):"
+        for downloaded_entry in "${downloaded_models[@]}"; do
+            printf '  %d) %s\n' "$menu_index" "$downloaded_entry"
+            menu_values+=("$downloaded_entry")
+            menu_pull+=("0")
+            menu_index=$((menu_index + 1))
+        done
+    fi
+
+    echo "  c) Enter a custom model name or tag"
+    echo "  Enter) Leave blank to use whatever is in the container model store"
+    read -r -p "Model [blank]: " ollama_model_choice
+
+    case "$ollama_model_choice" in
+        "")
+            OLLAMA_MODEL=""
+            ;;
+        c | C)
+            read -r -p "Custom Ollama model name: " custom_ollama_model
+            OLLAMA_MODEL="${custom_ollama_model:-}"
+            ;;
+        *[!0-9]*)
+            OLLAMA_MODEL="$ollama_model_choice"
+            ;;
+        *)
+            selection_index=$((ollama_model_choice - 1))
+            if [[ $selection_index -ge 0 && $selection_index -lt ${#menu_values[@]} ]]; then
+                OLLAMA_MODEL="${menu_values[$selection_index]}"
+                if [[ "${menu_pull[$selection_index]}" == "1" ]]; then
+                    PULL_MODEL=1
+                fi
+            fi
+            ;;
+    esac
 fi
 
 if [[ "$RUNTIME" == "llama" && -z "$MODEL" && "$INTERACTIVE" == "1" && -t 0 ]]; then
