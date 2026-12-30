@@ -1535,10 +1535,10 @@ elif [[ "$RUNTIME" == "ollama" ]]; then
                 fi
             fi
             AGNT_SPLIT_INFERENCE="$SPLIT_INFERENCE" \
-            AGNT_SPLIT_CTX_SIZE="$SPLIT_CTX_SIZE" \
-            AGNT_OLLAMA_SPLIT_MODEL="${SPLIT_MODEL:-}" \
-            AGNT_CHAT_CONTEXT_WINDOW="32768" \
-            "$AGNT_DIR/vscode-setup.sh" \
+                AGNT_SPLIT_CTX_SIZE="$SPLIT_CTX_SIZE" \
+                AGNT_OLLAMA_SPLIT_MODEL="${SPLIT_MODEL:-}" \
+                AGNT_CHAT_CONTEXT_WINDOW="32768" \
+                "$AGNT_DIR/vscode-setup.sh" \
                 --print-models-json \
                 --chat-url "$PRINT_CHAT_URL" \
                 --models "$MODELS_PRINT" \
